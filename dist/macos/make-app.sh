@@ -9,7 +9,7 @@
 #
 #   dist/macos/make-app.sh \
 #     --binary kashot-rs/target/release/kashot \
-#     --version 0.8.0 \
+#     --version 0.8.1 \
 #     --arch arm64 \
 #     --out-dir kashot-rs/dist
 #

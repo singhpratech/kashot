@@ -52,7 +52,9 @@ jobs:
   # ── 2. Linux native build ──────────────────────────────────────────────────
   build-linux:
     name: Linux x86_64
-    runs-on: ubuntu-latest
+    # Pinned: the binary needs at least the glibc of the machine it is built
+    # on, so a newer image locks out every older distro. Same as arm64 below.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -106,6 +108,13 @@ jobs:
           cp target/release/ffmpeg dist/kashot/
           chmod +x dist/kashot/ffmpeg
           cd dist && tar -czf kashot-linux-x86_64.tar.gz kashot
+
+      - name: Check the oldest glibc the binary runs on
+        run: |
+          need=$(objdump -T dist/kashot/kashot | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)
+          echo "needs $need"
+          test -n "$need"
+          test "$(printf '%s\n' "$need" GLIBC_2.39 | sort -V | tail -1)" = GLIBC_2.39
 
       - uses: actions/upload-artifact@v4
         with:
@@ -165,6 +174,13 @@ jobs:
           cp target/release/ffmpeg dist/kashot/
           chmod +x dist/kashot/ffmpeg
           cd dist && tar -czf kashot-linux-arm64.tar.gz kashot
+
+      - name: Check the oldest glibc the binary runs on
+        run: |
+          need=$(objdump -T dist/kashot/kashot | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)
+          echo "needs $need"
+          test -n "$need"
+          test "$(printf '%s\n' "$need" GLIBC_2.39 | sort -V | tail -1)" = GLIBC_2.39
 
       - uses: actions/upload-artifact@v4
         with:

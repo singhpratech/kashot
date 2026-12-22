@@ -67,6 +67,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.8.1" date="2026-12-22">
+      <description>
+        <p>Fixes the Linux x86_64 build of 0.8.0, which only started on systems with glibc 2.43. It now runs on glibc 2.39 and newer again, such as Ubuntu 24.04 and Linux Mint 22.</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-12-21">
       <description>
         <p>New toolbar icons and smooth text everywhere, tools that stay off the captured area, a Select button, movable regions, Shift for straight lines and squares, a custom color picker, and the editor remembers your tool, color and thickness. Start with system, the Light theme, JSON settings edits, and WEBP / GIF quality now work. Screenshots can be saved as JPG or BMP, delayed captures show a countdown, and dialogs scale on high-DPI screens. Copied images stay on the clipboard without a clipboard manager.</p>

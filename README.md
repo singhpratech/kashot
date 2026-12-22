@@ -39,7 +39,7 @@ KAShot sits in your tray until you press the hotkey. Drag over what you want, ma
 
 ## Download
 
-Every file comes from the [latest release](https://github.com/singhpratech/kashot/releases/latest), with [SHA256 checksums](https://github.com/singhpratech/kashot/releases/latest/download/SHA256SUMS).
+Every file comes from the [latest release](https://github.com/singhpratech/kashot/releases/latest), with [SHA256 checksums](https://github.com/singhpratech/kashot/releases/latest/download/SHA256SUMS). On Linux you need Ubuntu 24.04, Linux Mint 22 or anything newer (glibc 2.39+).
 
 | System | File | Good for |
 |:---|:---|:---|

@@ -9,7 +9,7 @@
 cask "kashot" do
   arch arm: "arm64", intel: "x64"
 
-  version "0.8.0"
+  version "0.8.1"
   sha256  arm:   "REPLACE_WITH_ACTUAL_SHA256_AT_RELEASE_TIME",
           intel: "REPLACE_WITH_ACTUAL_SHA256_AT_RELEASE_TIME"
 
