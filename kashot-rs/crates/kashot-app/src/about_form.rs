@@ -10,30 +10,17 @@ use std::rc::Rc;
 
 use anyhow::{anyhow, Result};
 use softbuffer::{Context, Surface};
-use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId};
 
-use kashot_core::color::Rgba as KashotRgba;
 
-use crate::bitmap_font;
+use crate::dialog::*;
 use crate::painter;
 use crate::painter::Surface as _;
 
 // Colors — exact match to settings_form.rs so the windows feel like one app.
-const BG_TOP:        u32 = 0x0008_0c0a;
-const BG_BODY:       u32 = 0x000a_0e0c;
-const HEADER_RULE:   u32 = 0x0014_2a1f;
-const PANEL_BORDER:  u32 = 0x0014_2a1f;
-const TEXT_BRIGHT:   u32 = 0x00e8_ffe8;
-const TEXT_MUTED:    u32 = 0x009c_b0a4;
-const TEXT_DIM:      u32 = 0x0068_7a70;
-const SECTION_TINT:  u32 = 0x0066_ffb6;
-const LASER:         u32 = 0x0000_ff95;
-const LASER_DIM:     u32 = 0x0000_8050;
-const HOVER_FILL:    u32 = 0x0010_2018;
 
 const WIN_W: u32 = 480;
 const WIN_H: u32 = 360;
@@ -75,13 +62,13 @@ pub struct AboutView {
 
 impl AboutView {
     pub fn new(loop_target: &ActiveEventLoop) -> Result<Self> {
-        let (cx, cy) = centered_origin(loop_target, WIN_W, WIN_H);
+        let (size, origin) = placement(loop_target, WIN_W, WIN_H);
         let attrs = WindowAttributes::default()
             .with_title("About KAShot")
             .with_decorations(true)
             .with_resizable(false)
-            .with_inner_size(PhysicalSize::new(WIN_W, WIN_H))
-            .with_position(PhysicalPosition::new(cx, cy))
+            .with_inner_size(size)
+            .with_position(origin)
             .with_window_icon(crate::brand_icon::shared());
 
         let window = loop_target
@@ -123,7 +110,7 @@ impl AboutView {
                 }, ..
             } => self.outcome = Some(AboutOutcome::Closed),
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = (position.x as i32, position.y as i32);
+                self.cursor = to_logical(&self.window, WIN_W, position);
                 let new_hover = self.hit_test(self.cursor.0, self.cursor.1);
                 self.window.set_cursor(if new_hover.is_some() { CursorIcon::Pointer } else { CursorIcon::Default });
                 if new_hover != self.hover {
@@ -170,15 +157,15 @@ impl AboutView {
         // hugs the underlined name only (the lead-in stays non-clickable).
         let lead = "With love from ";
         let name = "PrateekSingh.";
-        let lead_w = bitmap_font::measure(lead, 1);
-        let name_w = bitmap_font::measure(name, 1);
+        let lead_w = measure(lead, 1);
+        let name_w = measure(name, 1);
         let author_y = HEADER_H + 28;
         let author_x = PAD + lead_w;
         // A bit of vertical padding so it's easy to hit.
         btns.push(Btn {
             kind:  BtnKind::Author,
             label: "Author",
-            rect:  (author_x, author_y - 3, name_w, bitmap_font::GLYPH_H + 8),
+            rect:  (author_x, author_y - 3, name_w, TEXT_H + 8),
         });
 
         // Body links — Project + Check for updates buttons centered above
@@ -204,20 +191,14 @@ impl AboutView {
         };
         let win_w = w.get() as usize;
         let win_h = h.get() as usize;
-        for y in 0..win_h {
-            let band = if (y as i32) < HEADER_H { BG_TOP } else { BG_BODY };
-            for x in 0..win_w { buf[y * win_w + x] = band; }
-        }
-        h_line(&mut buf, win_w, win_h, 0, win_w as i32, HEADER_H, HEADER_RULE);
         let _ = PANEL_BORDER;
         let _ = TEXT_DIM;
 
-        let mut surf = BufferSurface { buf: &mut buf, w: win_w as i32, h: win_h as i32 };
+        let mut surf = Canvas::new(&mut buf, win_w, win_h, WIN_W);
+        surf.backdrop(HEADER_H);
 
         // Title strip.
         draw_text(&mut surf, PAD, 22, 2, "KASHOT // ABOUT", argb_to_kashot(LASER));
-        // ASCII separator only — bitmap_font.rs ships glyphs for 0x20..=0x7E,
-        // so a U+00B7 middle dot would render as `?`.
         let version = format!("v{}  //  the lightweight screenshot tool", env!("CARGO_PKG_VERSION"));
         draw_text(&mut surf, PAD, 50, 1, &version, argb_to_kashot(TEXT_MUTED));
 
@@ -228,24 +209,22 @@ impl AboutView {
         let lead = "With love from ";
         let name = "PrateekSingh.";
         draw_text(&mut surf, PAD, y, 1, lead, argb_to_kashot(TEXT_BRIGHT));
-        let lead_w = bitmap_font::measure(lead, 1);
+        let lead_w = measure(lead, 1);
         let name_x = PAD + lead_w;
-        let name_w = bitmap_font::measure(name, 1);
+        let name_w = measure(name, 1);
         let author_hovered = self.btns.iter().enumerate()
             .any(|(i, b)| b.kind == BtnKind::Author && self.hover == Some(i));
         let name_color = if author_hovered { argb_to_kashot(LASER) }
                          else              { argb_to_kashot(SECTION_TINT) };
         draw_text(&mut surf, name_x, y, 1, name, name_color);
         // Underline so it reads as a link.
-        let underline_y = y + bitmap_font::GLYPH_H;
+        let underline_y = y + TEXT_H;
         for x in name_x..(name_x + name_w) {
             surf.write(x, underline_y, [name_color.r, name_color.g, name_color.b, 255]);
         }
         y += 22;
         let year = chrono::Local::now().format("%Y").to_string();
-        // (c) instead of U+00A9 — bitmap_font.rs is ASCII-only, the symbol
-        // would render as `?`.
-        let copy = format!("(c) {} PrateekSingh. All rights reserved.", year);
+        let copy = format!("© {} PrateekSingh. All rights reserved.", year);
         draw_text(&mut surf, PAD, y, 1, &copy, argb_to_kashot(TEXT_MUTED));
         y += 30;
         draw_text(&mut surf, PAD, y, 1, "WEB",     argb_to_kashot(SECTION_TINT));
@@ -279,86 +258,21 @@ fn render_btn<S: painter::Surface>(surf: &mut S, b: &Btn, hovered: bool) {
     let (x, y, w, h) = b.rect;
     let is_primary = b.kind == BtnKind::Close;
     let border = if is_primary { LASER } else if hovered { LASER_DIM } else { PANEL_BORDER };
-    let fill   = if is_primary && hovered { 0x0000_2818 } else if hovered { HOVER_FILL } else { 0x0000_0000 };
-    if fill != 0 { fill_rect(surf, x, y, w, h, argb_to_kashot(fill)); }
+    let fill   = if is_primary && hovered { PRIMARY_HOVER } else if hovered { HOVER_FILL } else { Ink::NONE };
+    if fill != Ink::NONE { fill_rect(surf, x, y, w, h, argb_to_kashot(fill)); }
     stroke_rect_argb(surf, x, y, w, h, argb_to_kashot(border));
-    let tw = bitmap_font::measure(b.label, 1);
+    let tw = measure(b.label, 1);
     let tx = x + (w - tw) / 2;
-    let ty = y + (h - bitmap_font::GLYPH_H) / 2;
+    let ty = y + (h - TEXT_H) / 2;
     let color = if is_primary { LASER } else { TEXT_BRIGHT };
     draw_text(surf, tx, ty, 1, b.label, argb_to_kashot(color));
 }
 
 // ── tiny rendering helpers (same shape as settings_form) ────────────────────
 
-struct BufferSurface<'a, 'b> {
-    buf: &'a mut softbuffer::Buffer<'b, Rc<Window>, Rc<Window>>,
-    w:   i32,
-    h:   i32,
-}
 
-impl<'a, 'b> painter::Surface for BufferSurface<'a, 'b> {
-    fn width(&self)  -> i32 { self.w }
-    fn height(&self) -> i32 { self.h }
-    fn read(&self, x: i32, y: i32) -> [u8; 4] {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h { return [0, 0, 0, 0xFF]; }
-        let p = self.buf[(y as usize) * (self.w as usize) + (x as usize)];
-        [((p >> 16) & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, (p & 0xFF) as u8, 0xFF]
-    }
-    fn write(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h { return; }
-        let dst = (y as usize) * (self.w as usize) + (x as usize);
-        self.buf[dst] = ((rgba[0] as u32) << 16) | ((rgba[1] as u32) << 8) | rgba[2] as u32;
-    }
-}
 
-fn argb_to_kashot(argb: u32) -> KashotRgba {
-    KashotRgba {
-        r: ((argb >> 16) & 0xFF) as u8,
-        g: ((argb >>  8) & 0xFF) as u8,
-        b: ( argb        & 0xFF) as u8,
-        a: 255,
-    }
-}
 
-fn centered_origin(loop_target: &winit::event_loop::ActiveEventLoop, w: u32, h: u32) -> (i32, i32) {
-    let primary = loop_target.primary_monitor()
-        .or_else(|| loop_target.available_monitors().next());
-    let (mon_x, mon_y, mon_w, mon_h) = match primary {
-        Some(m) => {
-            let pos  = m.position();
-            let size = m.size();
-            (pos.x as i32, pos.y as i32, size.width as i32, size.height as i32)
-        }
-        None => (0, 0, 1920, 1080),
-    };
-    let x = mon_x + (mon_w - w as i32) / 2;
-    let y = mon_y + (mon_h - h as i32) / 2;
-    (x.max(mon_x), y.max(mon_y))
-}
 
-fn h_line(
-    buf: &mut softbuffer::Buffer<'_, Rc<Window>, Rc<Window>>,
-    win_w: usize, win_h: usize,
-    x0: i32, x1: i32, y: i32, color: u32,
-) {
-    if y < 0 || y as usize >= win_h { return; }
-    let a = x0.max(0) as usize;
-    let b = (x1 - 1).min(win_w as i32 - 1).max(0) as usize;
-    for x in a..=b { buf[y as usize * win_w + x] = color; }
-}
 
-fn fill_rect<S: painter::Surface>(s: &mut S, x: i32, y: i32, w: i32, h: i32, color: KashotRgba) {
-    let rgba = [color.r, color.g, color.b, color.a];
-    for yy in y..y + h { for xx in x..x + w { s.write(xx, yy, rgba); } }
-}
 
-fn stroke_rect_argb<S: painter::Surface>(s: &mut S, x: i32, y: i32, w: i32, h: i32, color: KashotRgba) {
-    let rgba = [color.r, color.g, color.b, color.a];
-    for xx in x..x + w { s.write(xx, y, rgba); s.write(xx, y + h - 1, rgba); }
-    for yy in y..y + h { s.write(x, yy, rgba); s.write(x + w - 1, yy, rgba); }
-}
-
-fn draw_text<S: painter::Surface>(s: &mut S, x: i32, y: i32, scale: i32, text: &str, color: KashotRgba) {
-    painter::draw_text(s, x, y, scale, text, color);
-}

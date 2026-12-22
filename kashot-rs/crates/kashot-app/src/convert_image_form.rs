@@ -16,33 +16,15 @@ use std::rc::Rc;
 
 use anyhow::{anyhow, Result};
 use softbuffer::{Context, Surface};
-use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId};
 
-use kashot_core::color::Rgba as KashotRgba;
 
-use crate::bitmap_font;
+use crate::dialog::*;
 use crate::painter;
 
-// ── colors — shared with the other themed dialogs ───────────────────────────
-const BG_TOP:        u32 = 0x0008_0c0a;
-const BG_BODY:       u32 = 0x000a_0e0c;
-const HEADER_RULE:   u32 = 0x0014_2a1f;
-const PANEL_BORDER:  u32 = 0x0014_2a1f;
-const FIELD_BG:      u32 = 0x0006_0a08;
-const FIELD_BORDER:  u32 = 0x001c_2e25;
-const TEXT_BRIGHT:   u32 = 0x00e8_ffe8;
-const TEXT_MUTED:    u32 = 0x009c_b0a4;
-const TEXT_DIM:      u32 = 0x0068_7a70;
-const SECTION_TINT:  u32 = 0x0066_ffb6;
-const LASER:         u32 = 0x0000_ff95;
-const LASER_DIM:     u32 = 0x0000_8050;
-const HOVER_FILL:    u32 = 0x0010_2018;
-const DANGER:        u32 = 0x00ff_7a6f;
-const OK_TINT:       u32 = 0x004d_ffb0;
 
 const WIN_W: u32 = 720;
 const WIN_H: u32 = 620;
@@ -80,7 +62,7 @@ impl ImgFormat {
             ImgFormat::Bmp  => "bmp",
         }
     }
-    fn supports_quality(&self) -> bool {
+    fn supports_quality(self) -> bool {
         matches!(self, ImgFormat::Jpg | ImgFormat::Webp)
     }
 }
@@ -135,13 +117,13 @@ pub struct ConvertImageView {
 
 impl ConvertImageView {
     pub fn new(loop_target: &ActiveEventLoop) -> Result<Self> {
-        let (cx, cy) = centered_origin(loop_target, WIN_W, WIN_H);
+        let (size, origin) = placement(loop_target, WIN_W, WIN_H);
         let attrs = WindowAttributes::default()
             .with_title("KAShot — Convert image")
             .with_decorations(true)
             .with_resizable(false)
-            .with_inner_size(PhysicalSize::new(WIN_W, WIN_H))
-            .with_position(PhysicalPosition::new(cx, cy))
+            .with_inner_size(size)
+            .with_position(origin)
             .with_window_icon(crate::brand_icon::shared());
 
         let window = loop_target
@@ -189,7 +171,7 @@ impl ConvertImageView {
                 }, ..
             } => self.outcome = Some(ConvertImageOutcome::Closed),
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = (position.x as i32, position.y as i32);
+                self.cursor = to_logical(&self.window, WIN_W, position);
                 if self.dragging_quality {
                     self.set_quality_from_cursor();
                 }
@@ -278,24 +260,10 @@ impl ConvertImageView {
         self.window.request_redraw();
     }
 
-    fn quality_track(&self) -> Option<(i32, i32, i32, i32)> {
-        let row = self.rows.iter().find(|r| r.kind == WidgetKind::Quality)?;
-        let (rx, ry, rw, rh) = row.rect;
-        let vx = rx + LABEL_W;
-        let vy = ry + 4;
-        let vw = rw - LABEL_W - 4;
-        let vh = rh - 8;
-        Some((vx, vy, vw, vh))
-    }
-
     fn set_quality_from_cursor(&mut self) {
-        let Some((tx, _ty, tw, _th)) = self.quality_track() else { return; };
-        if tw <= 1 { return; }
-        let cx = self.cursor.0;
-        let mut t = (cx - tx) as f32 / (tw - 1) as f32;
-        if !t.is_finite() { t = 0.0; }
-        t = t.clamp(0.0, 1.0);
-        self.quality = (t * 100.0).round() as u8;
+        let Some(row) = self.rows.iter().find(|r| r.kind == WidgetKind::Quality) else { return; };
+        let track = slider_track(row.rect.0 + LABEL_W, row.rect.2 - LABEL_W - 4);
+        self.quality = (slider_value(track, self.cursor.0) * 100.0).round() as u8;
         self.window.request_redraw();
     }
 
@@ -349,12 +317,7 @@ impl ConvertImageView {
                             .map_err(|e| e.to_string())
                             .and_then(|_| std::fs::write(&dst, &buf).map_err(|e| e.to_string()))
                     }
-                    ImgFormat::Webp => {
-                        // The `image` crate ships a lossless WEBP encoder.
-                        // It doesn't expose a quality knob today; the slider
-                        // is shown for parity but ignored for now.
-                        img.save_with_format(&dst, image::ImageFormat::WebP).map_err(|e| e.to_string())
-                    }
+                    ImgFormat::Webp => encode_webp(&img, self.quality, &dst),
                 };
                 self.status = match res {
                     Ok(_)  => Status::Ok(dst),
@@ -433,14 +396,10 @@ impl ConvertImageView {
         };
         let win_w = w.get() as usize;
         let win_h = h.get() as usize;
-        for y in 0..win_h {
-            let band = if (y as i32) < HEADER_H { BG_TOP } else { BG_BODY };
-            for x in 0..win_w { buf[y * win_w + x] = band; }
-        }
-        h_line(&mut buf, win_w, win_h, 0, win_w as i32, HEADER_H, HEADER_RULE);
         let _ = PANEL_BORDER;
 
-        let mut surf = BufferSurface { buf: &mut buf, w: win_w as i32, h: win_h as i32 };
+        let mut surf = Canvas::new(&mut buf, win_w, win_h, WIN_W);
+        surf.backdrop(HEADER_H);
 
         // Title.
         draw_text(&mut surf, PAD, 22, 2, "KASHOT // CONVERT IMAGE", argb_to_kashot(LASER));
@@ -474,7 +433,7 @@ impl ConvertImageView {
         }
 
         // Status footer at the bottom.
-        let footer_y = WIN_H as i32 - PAD - bitmap_font::GLYPH_H;
+        let footer_y = WIN_H as i32 - PAD - TEXT_H;
         match &self.status {
             Status::Idle => {}
             Status::Ok(path) => {
@@ -490,20 +449,44 @@ impl ConvertImageView {
     }
 }
 
+/// 100 % is lossless and needs nothing but the `image` crate. Below that the
+/// bundled ffmpeg does the work, because `image` has no lossy WEBP encoder.
+fn encode_webp(img: &image::DynamicImage, quality: u8, dst: &std::path::Path) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    if quality >= 100 {
+        return img.to_rgba8().save_with_format(dst, image::ImageFormat::WebP).map_err(|e| e.to_string());
+    }
+    let ffmpeg = crate::convert_video_form::locate_ffmpeg()
+        .ok_or("ffmpeg not found. Set quality to 100% for lossless WEBP.")?;
+    let rgba = img.to_rgba8();
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
+        .arg(format!("{}x{}", rgba.width(), rgba.height()))
+        .args(["-i", "-", "-frames:v", "1", "-c:v", "libwebp", "-pix_fmt", "bgra", "-quality"])
+        .arg(quality.to_string())
+        .arg(dst)
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    // CREATE_NO_WINDOW: don't flash a console on Windows.
+    #[cfg(target_os = "windows")]
+    { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
+    let mut child = cmd.spawn().map_err(|e| format!("ffmpeg: {e}"))?;
+    // Dropping stdin afterwards is what tells ffmpeg the picture is complete.
+    let fed = child.stdin.take().map(|mut i| i.write_all(rgba.as_raw()));
+    let out = child.wait_with_output().map_err(|e| format!("ffmpeg: {e}"))?;
+    if out.status.success() && matches!(fed, Some(Ok(()))) { return Ok(()); }
+    let err = String::from_utf8_lossy(&out.stderr);
+    Err(err.lines().next().unwrap_or("ffmpeg failed").to_owned())
+}
+
 fn section_header<S: painter::Surface>(surf: &mut S, text: &str, y: i32) {
     draw_text(surf, PAD, y, 1, text, argb_to_kashot(SECTION_TINT));
-    let tw = bitmap_font::measure(text, 1);
+    let tw = measure(text, 1);
     let rule_x0 = PAD + tw + 10;
     let rule_x1 = WIN_W as i32 - PAD;
-    let rule_y  = y + bitmap_font::GLYPH_H / 2;
-    for x in rule_x0..rule_x1 {
-        surf.write(x, rule_y, [
-            ((HEADER_RULE >> 16) & 0xFF) as u8,
-            ((HEADER_RULE >>  8) & 0xFF) as u8,
-            ( HEADER_RULE        & 0xFF) as u8,
-            0xFF,
-        ]);
-    }
+    let rule_y  = y + TEXT_H / 2;
+    fill_rect(surf, rule_x0, rule_y, rule_x1 - rule_x0, 1, argb_to_kashot(HEADER_RULE));
 }
 
 fn render_row<S: painter::Surface>(
@@ -520,12 +503,12 @@ fn render_row<S: painter::Surface>(
     if matches!(row.kind, WidgetKind::Convert | WidgetKind::Close) {
         let is_primary = row.kind == WidgetKind::Convert;
         let border = if is_primary { LASER } else if hovered { LASER_DIM } else { PANEL_BORDER };
-        let fill   = if is_primary && hovered { 0x0000_2818 } else if hovered { HOVER_FILL } else { 0x0000_0000 };
-        if fill != 0 { fill_rect(surf, rx, ry, rw, rh, argb_to_kashot(fill)); }
+        let fill   = if is_primary && hovered { PRIMARY_HOVER } else if hovered { HOVER_FILL } else { Ink::NONE };
+        if fill != Ink::NONE { fill_rect(surf, rx, ry, rw, rh, argb_to_kashot(fill)); }
         stroke_rect_argb(surf, rx, ry, rw, rh, argb_to_kashot(border));
-        let tw = bitmap_font::measure(row.label, 1);
+        let tw = measure(row.label, 1);
         let tx = rx + (rw - tw) / 2;
-        let ty = ry + (rh - bitmap_font::GLYPH_H) / 2;
+        let ty = ry + (rh - TEXT_H) / 2;
         let color = if is_primary { LASER } else { TEXT_BRIGHT };
         draw_text(surf, tx, ty, 1, row.label, argb_to_kashot(color));
         return;
@@ -549,15 +532,15 @@ fn render_row<S: painter::Surface>(
             _                         => false,
         };
         let border = if selected { LASER } else if hovered { LASER_DIM } else { FIELD_BORDER };
-        let fill   = if selected { 0x000c_2820 } else if hovered { HOVER_FILL } else { FIELD_BG };
+        let fill   = if selected { SELECTED_FILL } else if hovered { HOVER_FILL } else { FIELD_BG };
         fill_rect(surf, rx, ry, rw, rh, argb_to_kashot(fill));
         stroke_rect_argb(surf, rx, ry, rw, rh, argb_to_kashot(border));
         // Format keeps the big 2x label; resize uses scale=1 so the
         // secondary control is visually subordinate to the format choice.
         let label_scale = if format_pill { 2 } else { 1 };
-        let tw = bitmap_font::measure(row.label, label_scale);
+        let tw = measure(row.label, label_scale);
         let tx = rx + (rw - tw) / 2;
-        let ty = ry + (rh - bitmap_font::GLYPH_H * label_scale) / 2;
+        let ty = ry + (rh - text_h(label_scale)) / 2;
         let color = if selected { LASER } else { TEXT_BRIGHT };
         draw_text(surf, tx, ty, label_scale, row.label, argb_to_kashot(color));
         return;
@@ -567,7 +550,7 @@ fn render_row<S: painter::Surface>(
     if hovered && row.kind == WidgetKind::Source {
         fill_rect(surf, rx, ry, rw, rh, argb_to_kashot(HOVER_FILL));
     }
-    let label_y = ry + (rh - bitmap_font::GLYPH_H) / 2;
+    let label_y = ry + (rh - TEXT_H) / 2;
     draw_text(surf, rx + 6, label_y, 1, row.label, argb_to_kashot(TEXT_BRIGHT));
 
     let val_x = rx + LABEL_W;
@@ -585,7 +568,7 @@ fn render_row<S: painter::Surface>(
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|| "(pick an image)".to_owned());
             let truncated = truncate_for(&val, path_w - 14);
-            let ty = val_y + (val_h - bitmap_font::GLYPH_H) / 2;
+            let ty = val_y + (val_h - TEXT_H) / 2;
             let color = if source.is_some() { TEXT_BRIGHT } else { TEXT_DIM };
             draw_text(surf, val_x + 7, ty, 1, &truncated, argb_to_kashot(color));
             let bx = val_x + path_w + 8;
@@ -594,39 +577,13 @@ fn render_row<S: painter::Surface>(
             let bh = val_h;
             stroke_rect_argb(surf, bx, by, bw, bh, argb_to_kashot(if hovered { LASER_DIM } else { FIELD_BORDER }));
             let label = "Browse...";
-            let tw = bitmap_font::measure(label, 1);
+            let tw = measure(label, 1);
             let tx = bx + (bw - tw) / 2;
-            let ty = by + (bh - bitmap_font::GLYPH_H) / 2;
+            let ty = by + (bh - TEXT_H) / 2;
             draw_text(surf, tx, ty, 1, label, argb_to_kashot(TEXT_BRIGHT));
         }
         WidgetKind::Quality => {
-            let enabled = format.supports_quality();
-            let label_color = if enabled { TEXT_BRIGHT } else { TEXT_DIM };
-            draw_text(surf, rx + 6, label_y, 1, row.label, argb_to_kashot(label_color));
-            let val_label = if enabled { format!("{}%", quality) } else { "n/a".to_owned() };
-            let label_w   = bitmap_font::measure(&val_label, 1);
-            let track_pad_r = label_w + 14;
-            let track_x = val_x + 4;
-            let track_w = val_w - 8 - track_pad_r;
-            let track_h = 6;
-            let track_y = val_y + (val_h - track_h) / 2;
-            fill_rect(surf, track_x, track_y, track_w, track_h, argb_to_kashot(FIELD_BG));
-            stroke_rect_argb(surf, track_x, track_y, track_w, track_h, argb_to_kashot(FIELD_BORDER));
-            if enabled {
-                let t = (quality as f32 / 100.0).clamp(0.0, 1.0);
-                let fill_w = (track_w as f32 * t).round() as i32;
-                if fill_w > 0 { fill_rect(surf, track_x, track_y, fill_w, track_h, argb_to_kashot(LASER_DIM)); }
-                let knob_w = 14;
-                let knob_h = 14;
-                let kx = track_x + ((track_w - 1) as f32 * t).round() as i32 - knob_w / 2;
-                let kx = kx.clamp(track_x - 1, track_x + track_w - knob_w + 1);
-                let ky = track_y + (track_h - knob_h) / 2;
-                fill_rect(surf, kx, ky, knob_w, knob_h, argb_to_kashot(LASER));
-                stroke_rect_argb(surf, kx, ky, knob_w, knob_h, argb_to_kashot(TEXT_BRIGHT));
-            }
-            let lx = track_x + track_w + 10;
-            let ly = val_y + (val_h - bitmap_font::GLYPH_H) / 2;
-            draw_text(surf, lx, ly, 1, &val_label, argb_to_kashot(label_color));
+            draw_slider(surf, val_x, val_y, val_w, val_h, quality as f32 / 100.0);
         }
         _ => {}
     }
@@ -634,105 +591,26 @@ fn render_row<S: painter::Surface>(
 
 // ── tiny rendering helpers ──────────────────────────────────────────────────
 
-struct BufferSurface<'a, 'b> {
-    buf: &'a mut softbuffer::Buffer<'b, Rc<Window>, Rc<Window>>,
-    w:   i32,
-    h:   i32,
-}
+#[cfg(test)]
+mod webp_tests {
+    use super::*;
 
-impl<'a, 'b> painter::Surface for BufferSurface<'a, 'b> {
-    fn width(&self)  -> i32 { self.w }
-    fn height(&self) -> i32 { self.h }
-    fn read(&self, x: i32, y: i32) -> [u8; 4] {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h { return [0, 0, 0, 0xFF]; }
-        let p = self.buf[(y as usize) * (self.w as usize) + (x as usize)];
-        [((p >> 16) & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, (p & 0xFF) as u8, 0xFF]
+    #[test]
+    fn webp_quality_changes_the_file_size() {
+        if crate::convert_video_form::locate_ffmpeg().is_none() { return; }
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(256, 256, |x, y| {
+            image::Rgba([(x * y) as u8, (x * 7 ^ y) as u8, (x + y * 3) as u8, 255])
+        }));
+        let dir = std::env::temp_dir().join(format!("kashot-webp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let size = |q: u8| {
+            let path = dir.join(format!("{q}.webp"));
+            encode_webp(&img, q, &path).unwrap();
+            assert_eq!(image::image_dimensions(&path).unwrap(), (256, 256));
+            std::fs::metadata(&path).unwrap().len()
+        };
+        let (low, high, lossless) = (size(20), size(90), size(100));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(low < high && high < lossless, "{low} {high} {lossless}");
     }
-    fn write(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h { return; }
-        let dst = (y as usize) * (self.w as usize) + (x as usize);
-        self.buf[dst] = ((rgba[0] as u32) << 16) | ((rgba[1] as u32) << 8) | rgba[2] as u32;
-    }
-}
-
-fn argb_to_kashot(argb: u32) -> KashotRgba {
-    KashotRgba {
-        r: ((argb >> 16) & 0xFF) as u8,
-        g: ((argb >>  8) & 0xFF) as u8,
-        b: ( argb        & 0xFF) as u8,
-        a: 255,
-    }
-}
-
-fn h_line(
-    buf: &mut softbuffer::Buffer<'_, Rc<Window>, Rc<Window>>,
-    win_w: usize, win_h: usize,
-    x0: i32, x1: i32, y: i32, color: u32,
-) {
-    if y < 0 || y as usize >= win_h { return; }
-    let a = x0.max(0) as usize;
-    let b = (x1 - 1).min(win_w as i32 - 1).max(0) as usize;
-    for x in a..=b { buf[y as usize * win_w + x] = color; }
-}
-
-fn fill_rect<S: painter::Surface>(s: &mut S, x: i32, y: i32, w: i32, h: i32, color: KashotRgba) {
-    let rgba = [color.r, color.g, color.b, color.a];
-    for yy in y..y + h { for xx in x..x + w { s.write(xx, yy, rgba); } }
-}
-
-fn stroke_rect_argb<S: painter::Surface>(s: &mut S, x: i32, y: i32, w: i32, h: i32, color: KashotRgba) {
-    let rgba = [color.r, color.g, color.b, color.a];
-    for xx in x..x + w { s.write(xx, y, rgba); s.write(xx, y + h - 1, rgba); }
-    for yy in y..y + h { s.write(x, yy, rgba); s.write(x + w - 1, yy, rgba); }
-}
-
-fn draw_text<S: painter::Surface>(s: &mut S, x: i32, y: i32, scale: i32, text: &str, color: KashotRgba) {
-    painter::draw_text(s, x, y, scale, text, color);
-}
-
-/// Compute the top-left corner that centers a `(w, h)` window on the
-/// primary monitor. Falls back to (140, 140) if no monitor info is
-/// available (headless, very early in WM bring-up, etc).
-fn centered_origin(loop_target: &ActiveEventLoop, w: u32, h: u32) -> (i32, i32) {
-    let primary = loop_target.primary_monitor()
-        .or_else(|| loop_target.available_monitors().next());
-    let (mon_x, mon_y, mon_w, mon_h) = match primary {
-        Some(m) => {
-            let pos  = m.position();
-            let size = m.size();
-            (pos.x as i32, pos.y as i32, size.width as i32, size.height as i32)
-        }
-        None => (0, 0, 1920, 1080),
-    };
-    let x = mon_x + (mon_w - w as i32) / 2;
-    let y = mon_y + (mon_h - h as i32) / 2;
-    (x.max(mon_x), y.max(mon_y))
-}
-
-/// Shrink `s` until it fits in `max_px` at scale 1, eliding the middle instead
-/// of the tail: these fields mostly hold filesystem paths, and the leaf name at
-/// the end is the part worth reading.
-fn truncate_for(s: &str, max_px: i32) -> String {
-    if bitmap_font::measure(s, 1) <= max_px { return s.to_owned(); }
-    let ellipsis = "..";
-    // A glyph advances GLYPH_W plus the one-pixel gap that follows it; `measure`
-    // drops that gap only after the very last glyph, so a run of `n` chars is
-    // `n * advance - 1` wide and `n` chars fit while `n * advance - 1 <= max_px`.
-    let advance = bitmap_font::GLYPH_W + 1;
-    let fits = (max_px + 1) / advance;
-    let ell_n = ellipsis.chars().count() as i32;
-    if fits <= ell_n {
-        return ellipsis.chars().take(fits.max(0) as usize).collect();
-    }
-    // Split the remaining budget two-thirds in favour of the tail.
-    let keep = fits - ell_n;
-    let tail = (keep * 2 / 3).max(1) as usize;
-    let head = keep as usize - tail;
-    // `fits < s.chars().count()` here (the early return covers the rest), so the
-    // head and tail slices can never overlap.
-    let chars: Vec<char> = s.chars().collect();
-    let mut out: String = chars[..head].iter().collect();
-    out.push_str(ellipsis);
-    out.extend(&chars[chars.len() - tail..]);
-    out
 }

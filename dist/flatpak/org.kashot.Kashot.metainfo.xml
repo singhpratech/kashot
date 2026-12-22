@@ -67,6 +67,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.8.0" date="2026-12-21">
+      <description>
+        <p>New toolbar icons and smooth text everywhere, tools that stay off the captured area, a Select button, movable regions, Shift for straight lines and squares, a custom color picker, and the editor remembers your tool, color and thickness. Start with system, the Light theme, JSON settings edits, and WEBP / GIF quality now work. Screenshots can be saved as JPG or BMP, delayed captures show a countdown, and dialogs scale on high-DPI screens. Copied images stay on the clipboard without a clipboard manager.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-08-22">
       <description>
         <p>Wayland support (portal hotkey and recording), high-DPI and multi-monitor capture fixes, region recording, selectable and movable annotations with an Esc safety prompt, Unicode text tool, separate full-screen and record hotkeys, atomic settings, single-instance guard, and a channel-aware updater.</p>

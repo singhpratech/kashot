@@ -24,7 +24,7 @@ Cargo workspace under `kashot-rs/` with three crates:
 cd kashot-rs
 cargo test  -p kashot-core            # pure-logic tests, no system deps
 cargo test  --workspace --release     # full tests on Linux/macOS/Windows
-cargo build --release --bin kashot    # ~7 MB stripped binary
+cargo build --release --bin kashot    # 4–10 MB stripped binary
 ```
 
 Linux build deps (CI installs these — see `.github/workflows/build-rust.yml`):
@@ -58,9 +58,12 @@ Tray-resident screenshot tool with an annotation editor. The `kashot-app` binary
 |---|---|
 | `main.rs` | Entry. Boots `TrayLoop`, registers the global hotkeys, runs winit event loop. |
 | `tray_loop.rs` | Owns tray menu state, hotkey routing, lifetime of every window/dialog. The orchestrator. |
-| `editor.rs` | Capture surface + annotation editor. State machine: Idle / Selecting / Selected / Drawing / TextInput / Resizing / MovingAnnotation. |
+| `editor.rs` | Capture surface + annotation editor. State machine: Idle / Selecting / Selected / Drawing / TextInput / Resizing / MovingAnnotation / MovingRegion. |
 | `painter.rs` | tiny-skia + softbuffer wrapper. The shared rendering layer every dialog uses. |
-| `settings_form.rs` | Themed Settings dialog (paths, watermark, appearance, marker opacity). A live REBIND widget per global hotkey, plus an Edit-as-JSON button as an escape hatch. |
+| `settings_form.rs` | Themed Settings dialog (paths, screenshot format, hotkeys, watermark, appearance, start with system). A live REBIND widget per global hotkey, plus an Edit-as-JSON button as an escape hatch. |
+| `dialog.rs` | What every dialog shares: colors, scaling canvas, text, sliders. |
+| `icons.rs` | Toolbar icons as vector paths. |
+| `countdown.rs` | On-screen countdown for the delayed captures; click cancels. |
 | `about_form.rs` | Themed About dialog. |
 | `updates_form.rs` | Themed Update-check dialog. Background `curl` to `api.github.com/repos/singhpratech/kashot/releases/latest`. |
 | `convert_image_form.rs` | PNG ↔ JPG / BMP / WEBP (the `image` crate must have `webp` feature for the last one). |
@@ -75,11 +78,10 @@ Tray-resident screenshot tool with an annotation editor. The `kashot-app` binary
 - **Global hotkeys**: three independent bindings — region capture (bound by default), full-screen capture, and a record start/stop toggle (both optional, unset out of the box). `kashot-core::hotkeys` owns the action enum, the settings mapping and conflict detection; `kashot-platform::hotkey` registers the set and reports which action fired. Each binding is stored in `settings.json` as a Win32 modifier mask + virtual-key pair, with a virtual key of `0` meaning "not bound" — so a file written before the extra actions existed loads unchanged.
 - **Settings** persist to `ProjectDirs::from("org", "kashot", "Kashot").config_dir()` (`~/.config/kashot/settings.json` on Linux).
 - **High-DPI** — `kashot-core/src/dpi.rs` (`DisplayMap`) is the single logical↔physical mapping. A monitor's reported rect and the bitmap it captures are in different units on different platforms (macOS reports points and captures device pixels, X11 divides rects by `Xft.dpi/96`, Windows reports both in device pixels), so the scale is *measured* per monitor — captured size ÷ reported size — rather than taken from the OS factor, and the stitched capture is built at the sharpest monitor's scale. The overlay, the crop, pin placement and any future recording region all convert through that one map; at 1× every conversion is the identity. `DisplayMap::grab_region` hands a region to a recorder in both conventions (device pixels for x11grab/gdigrab, points for `screencapture -R`). The overlay's own chrome is still drawn in device pixels, so it renders physically smaller on a scaled display — scaling the hand-rolled UI is a separate change.
-- **Text rendering** — two fonts, two jobs. `kashot-app/src/bitmap_font.rs` is a
-  hand-drawn 5×7 ASCII grid and draws the app's own chrome (button labels,
-  dimension chip, step numbers). Whatever the *user* types with the Text tool
-  goes through `kashot-core/src/text.rs`, which rasterizes the bundled
-  OFL-licensed Noto Sans (`kashot-core/assets/fonts/`) with `fontdue` — accents,
+- **Text rendering** — one typeface everywhere. `kashot-core/src/text.rs`
+  rasterizes the bundled OFL-licensed Noto Sans (`kashot-core/assets/fonts/`)
+  with `fontdue`, for the Text tool as well as the app's own labels
+  (`painter::draw_text`) and dialogs (`dialog.rs`). It covers accents,
   Greek, Cyrillic, punctuation, currency and math symbols, anti-aliased, with a
   glyph cache. Scripts the bundled face doesn't carry (CJK, Arabic, Indic) draw
   the font's `.notdef` box rather than disappearing.
@@ -87,8 +89,10 @@ Tray-resident screenshot tool with an annotation editor. The `kashot-app` binary
   is compiled into the binary, so every platform draws the same pixels; no
   system font stack is consulted. Editor preview, saved image, pinned image and
   the video burn overlay all reach it through `painter::render_annotation`.
-- **Theme colors** — each dialog currently re-declares its laser-green palette as private constants. Promoting to a shared `kashot-core/src/theme.rs` is a deferred cleanup item ([[feedback-release-gate]] fact-check, claim 13).
+- **Dialogs** — `kashot-app/src/dialog.rs` holds what every dialog shares: the light and dark colors, the framebuffer `Canvas`, text and sliders. Dialogs lay out in logical pixels and `Canvas` maps them onto device pixels, so they scale with the display and shrink to fit a short one.
+- **Toolbar icons** — `icons.rs` holds each icon as path data on a 24 × 24 grid, stroked at one weight and rasterized by `tiny-skia`, so every platform draws the same picture.
 - **Multi-monitor**: `capture_all_screens` stitches every monitor into one bitmap and reports the virtual-desktop origin — the union's top-left, which is *negative* when a monitor sits left of or above the primary one. The overlay editor opens as a single borderless always-on-top window covering that union (winit has no all-monitors fullscreen mode, and one window per monitor would break a selection drag that crosses the seam), and maps the selection back through the origin for the crop, the pin window's position and the magnifier. `kashot-core/src/virtual_desktop.rs` owns that arithmetic: frame (framebuffer) space, bitmap space, virtual-screen space, plus the per-monitor bounds the floating tool panels lay themselves out inside. If a window manager refuses the requested placement the overlay re-derives its origin from where the window actually landed instead of cropping the wrong pixels.
+- **Editor panel placement** — `kashot-core/src/panel_layout.rs` places the tool bar and the action row as a pair. It scores every sensible position and picks the cheapest: never over the selection while free space exists, then close to each other, then the familiar "tools beside, actions below". The tool bar lies flat when the selection is less than half its length, and both panels dock as one strip on the bottom edge of a full-screen selection. `Overlay::chrome` is the only caller; drawing, clicks and tooltips all read its result.
 - **Region recording**: tray → "Record region", or the Record button in the capture editor's action row, opens the overlay as a selection-only picker (Enter / Record confirms, Esc cancels) and starts the recorder limited to that rectangle. `kashot_core::region` clamps the selection to the virtual desktop and rounds it to the even dimensions H.264 needs; the rectangle rides on `Recorder::start_region`, so every backend honours it — `x11grab` via `-video_size` + `:0+X,Y`, `gdigrab` via `-offset_x`/`-offset_y`/`-video_size`, `screencapture -v` via `-R`, and the macOS audio path via an ffmpeg `crop` filter. Audio wiring is byte-identical to a full-screen recording. The REC indicator is placed outside the recorded rectangle, which is also what lets it appear at all on X11 (no capture-exclusion API there).
 - **Recording**: Linux X11 via `ffmpeg -f x11grab` (PulseAudio mic + default-sink monitor source — `pactl` must be on PATH or audio is silently dropped, which is why the snap stages `pulseaudio-utils`); Windows native via `ffmpeg -f gdigrab` + `-f dshow` mic, system audio via WASAPI loopback piped to ffmpeg over TCP; macOS via built-in `screencapture -v` for the video-only case, switching to `ffmpeg -f avfoundation` when audio is requested, with system audio from a ScreenCaptureKit session over the same TCP path. Linux Wayland sessions take a different route — the ScreenCast portal into ffmpeg's stdin — described under "Linux: X11 vs Wayland" below and in `recorder_wayland.rs`. Audio is best-effort on Linux and for the macOS microphone — a source that won't open is dropped and the recording starts without it; on Windows, and for macOS system audio, a source that can't be opened fails the whole recording with an actionable error instead. Either way `Recorder::start` returns the *effective* options, so toasts must be rendered from its return value rather than from what was asked for.
 - **Single instance**: `kashot-platform::instance` holds an advisory lock on
@@ -178,14 +182,17 @@ Plus:
 - `Ctrl+Z` — undo (add, move, delete, and a confirmed Esc discard)
 - `Ctrl+Y` or `Ctrl+Shift+Z` — redo
 - `Ctrl+C` — copy final image to clipboard
-- `Ctrl+S` — save final image via file picker
+- `Ctrl+S` — save final image to the screenshots folder, in the format set in Settings
 - `Ctrl+P` — pin the final image to the screen
 - Drag selection edges/corners — resize
 - Drag an annotation in select mode — move it (one undo step per drag)
+- Drag empty space in select mode — move the region
+- Arrow keys — nudge the picked annotation, or the region, by 1 px (`Shift` = 10 px)
+- `Shift` while drawing — straight lines, squares, circles
 
 ### Select mode
 
-`S` toggles it. Clicks stop starting new strokes and instead hit-test the
+`S` or the first toolbar button toggles it. Clicks stop starting new strokes and instead hit-test the
 annotations already on the canvas, picking the topmost one under the cursor;
 the pick gets a dashed laser-green box and can be dragged to a new position
 or removed with `Delete` / `Backspace`. Any tool key (or a click on a tool

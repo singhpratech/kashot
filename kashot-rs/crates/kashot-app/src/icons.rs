@@ -1,15 +1,17 @@
-//! Anti-aliased icon glyphs for the overlay toolbar / action panel.
+//! Toolbar icons: one line-icon family, drawn by the app itself so it looks
+//! the same on every OS.
 //!
-//! Replaces the previous 2-px Bresenham approach which read as pixelated.
-//! Renders each icon into a `tiny_skia::Pixmap` with round caps + round
-//! joins at 2.2-px stroke width, then alpha-blends into the softbuffer
-//! u32 framebuffer. tiny-skia is already a workspace dep.
+//! Each icon is path data on a 24 x 24 grid (absolute `M`, `L`, `C`, `Z`, the
+//! SVG syntax), stroked at one shared weight with round caps and joins, and
+//! rasterized anti-aliased at whatever size the button is.
 
 use kashot_core::tool::Tool;
-use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+use tiny_skia::{FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
+    /// The arrow pointer: pick and move ink, or the region itself.
+    Select,
     Tool(Tool),
     Color,
     Thickness,
@@ -19,414 +21,126 @@ pub enum IconKind {
     Copy,
     Save,
     Close,
-    /// Record: the universal filled dot, ringed so it still reads as a button
-    /// glyph rather than a stray pixel at 36 px.
     Record,
 }
 
-/// Color override for the Color/Thickness/etc. icons. `accent_rgba` is used
-/// for the Color disc fill and the Thickness stroke width hint.
+const GRID:   f32 = 24.0;
+const WEIGHT: f32 = 1.8;
+/// Share of the button the icon grid fills: 24 px in a 36 px button.
+const FILL:   f32 = 24.0 / 36.0;
+
+const SELECT:  &str = "M6 4 L6 17.5 L9.6 14.3 L12 19.6 L14.6 18.4 L12.3 13.2 L17 12.8 Z";
+const PEN:     &str = "M4.5 19.5 L5.5 15.3 L15.7 5.1 C16.5 4.3 17.8 4.3 18.6 5.1 L18.9 5.4 C19.7 6.2 19.7 7.5 18.9 8.3 L8.7 18.5 Z M13.8 7 L17 10.2";
+const LINE:    &str = "M5.5 18.5 L18.5 5.5";
+const ARROW:   &str = "M5.5 18.5 L18.5 5.5 M10.5 5.5 L18.5 5.5 L18.5 13.5";
+const RECT:    &str = "M6.5 5.5 L17.5 5.5 C18.3 5.5 19 6.2 19 7 L19 17 C19 17.8 18.3 18.5 17.5 18.5 L6.5 18.5 C5.7 18.5 5 17.8 5 17 L5 7 C5 6.2 5.7 5.5 6.5 5.5 Z";
+const ELLIPSE: &str = "M19.5 12 C19.5 16.1 16.1 19.5 12 19.5 C7.9 19.5 4.5 16.1 4.5 12 C4.5 7.9 7.9 4.5 12 4.5 C16.1 4.5 19.5 7.9 19.5 12 Z";
+const MARKER:  &str = "M9 12.6 L15.6 5.3 C16.3 4.5 17.4 4.5 18.1 5.2 L19 6.1 C19.7 6.8 19.7 7.9 18.9 8.6 L11.6 15.2 Z M9 12.6 L7.2 14.6 L9.6 17 L11.6 15.2 M7.2 14.6 L4.5 17.8 L8.6 17.8 L9.6 17 M13 19.5 L19.5 19.5";
+const TEXT:    &str = "M5.5 8 L5.5 5.5 L18.5 5.5 L18.5 8 M12 5.5 L12 18.5 M9.5 18.5 L14.5 18.5";
+const STEP:    &str = "M10.4 9.9 L12.5 8.4 L12.5 15.6";
+const MOSAIC:  &str = "M5 5 L9 5 L9 9 L5 9 Z M15 5 L19 5 L19 9 L15 9 Z M10 10 L14 10 L14 14 L10 14 Z M5 15 L9 15 L9 19 L5 19 Z M15 15 L19 15 L19 19 L15 19 Z";
+const MOSAIC2: &str = "M10 5 L14 5 L14 9 L10 9 Z M5 10 L9 10 L9 14 L5 14 Z M15 10 L19 10 L19 14 L15 14 Z M10 15 L14 15 L14 19 L10 19 Z";
+const UNDO:    &str = "M8.5 5 L4.5 9 L8.5 13 M4.5 9 L14.5 9 C17.3 9 19.5 11.2 19.5 14 C19.5 16.8 17.3 19 14.5 19 L10 19";
+const REDO:    &str = "M15.5 5 L19.5 9 L15.5 13 M19.5 9 L9.5 9 C6.7 9 4.5 11.2 4.5 14 C4.5 16.8 6.7 19 9.5 19 L14 19";
+const PIN:     &str = "M8.5 4.5 L15.5 4.5 M10 4.5 L10 10 L7 13.5 L17 13.5 L14 10 L14 4.5 M12 13.5 L12 20";
+const COPY:    &str = "M10.5 9 L18 9 C18.8 9 19.5 9.7 19.5 10.5 L19.5 18 C19.5 18.8 18.8 19.5 18 19.5 L10.5 19.5 C9.7 19.5 9 18.8 9 18 L9 10.5 C9 9.7 9.7 9 10.5 9 Z M5.8 15 C5.1 15 4.5 14.4 4.5 13.6 L4.5 6 C4.5 5.2 5.2 4.5 6 4.5 L13.6 4.5 C14.4 4.5 15 5.1 15 5.8";
+const SAVE:    &str = "M6 4.5 L15.5 4.5 L19.5 8.5 L19.5 18 C19.5 18.8 18.8 19.5 18 19.5 L6 19.5 C5.2 19.5 4.5 18.8 4.5 18 L4.5 6 C4.5 5.2 5.2 4.5 6 4.5 Z M8.5 4.5 L8.5 8.5 L14 8.5 L14 4.5 M8 19.5 L8 13.5 L16 13.5 L16 19.5";
+const CLOSE:   &str = "M6.5 6.5 L17.5 17.5 M17.5 6.5 L6.5 17.5";
+
+/// Path data (absolute `M L C Z`) to a path on the icon grid.
+fn parse(d: &str) -> Option<Path> {
+    let mut pb  = PathBuilder::new();
+    let mut cmd = ' ';
+    let mut n: Vec<f32> = Vec::with_capacity(6);
+    for tok in d.split_whitespace() {
+        let mut num = tok;
+        if let Some(c) = tok.chars().next().filter(char::is_ascii_alphabetic) {
+            cmd = c;
+            num = &tok[1..];
+            if c == 'Z' { pb.close(); }
+        }
+        if num.is_empty() { continue; }
+        n.push(num.parse().ok()?);
+        match (cmd, n.len()) {
+            ('M', 2) => pb.move_to(n[0], n[1]),
+            ('L', 2) => pb.line_to(n[0], n[1]),
+            ('C', 6) => pb.cubic_to(n[0], n[1], n[2], n[3], n[4], n[5]),
+            _ => continue,
+        }
+        n.clear();
+    }
+    pb.finish()
+}
+
+fn circle(r: f32) -> Option<Path> { PathBuilder::from_circle(GRID / 2.0, GRID / 2.0, r) }
+
+/// Draw `icon` centered in the button `x0, y0, x1, y1`. `accent_rgba` colors
+/// the Color disc and the Record dot; `thickness` sizes the Thickness bar.
 pub fn render_icon(
     buf: &mut [u32], stride: usize, height: usize,
     x0: i32, y0: i32, x1: i32, y1: i32,
     icon: IconKind,
-    fg_rgba:    [u8; 4],
+    fg_rgba:     [u8; 4],
     accent_rgba: Option<[u8; 4]>,
     thickness:   f32,
 ) {
-    let w = (x1 - x0).max(1) as u32;
-    let h = (y1 - y0).max(1) as u32;
+    let (w, h) = ((x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32);
     let Some(mut pixmap) = Pixmap::new(w, h) else { return; };
+    let side  = w.min(h) as f32 * FILL;
+    let place = Transform::from_scale(side / GRID, side / GRID)
+        .post_translate((w as f32 - side) / 2.0, (h as f32 - side) / 2.0);
 
-    let mut paint = Paint::default();
-    paint.set_color_rgba8(fg_rgba[0], fg_rgba[1], fg_rgba[2], fg_rgba[3]);
-    paint.anti_alias = true;
-
-    let stroke = Stroke {
-        width:     2.2,
-        line_cap:  LineCap::Round,
-        line_join: LineJoin::Round,
-        ..Default::default()
+    let paint = |[r, g, b, a]: [u8; 4]| {
+        let mut p = Paint { anti_alias: true, ..Default::default() };
+        p.set_color_rgba8(r, g, b, a);
+        p
+    };
+    let dim    = |k: f32| [fg_rgba[0], fg_rgba[1], fg_rgba[2], (fg_rgba[3] as f32 * k) as u8];
+    let accent = accent_rgba.unwrap_or(fg_rgba);
+    let mut stroke = |path: Option<Path>, width: f32, color: [u8; 4]| {
+        let pen = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+        if let Some(p) = path { pixmap.stroke_path(&p, &paint(color), &pen, place, None); }
     };
 
-    let cw  = w as f32;
-    let ch  = h as f32;
-    let pad = 8.0;
-    let ix0 = pad;
-    let iy0 = pad;
-    let ix1 = cw - pad;
-    let iy1 = ch - pad;
-    let cx  = cw / 2.0;
-    let cy  = ch / 2.0;
-
+    let line = match icon {
+        IconKind::Select                => SELECT,
+        IconKind::Tool(Tool::Pen)       => PEN,
+        IconKind::Tool(Tool::Line)      => LINE,
+        IconKind::Tool(Tool::Arrow)     => ARROW,
+        IconKind::Tool(Tool::Rectangle) => RECT,
+        IconKind::Tool(Tool::Ellipse)   => ELLIPSE,
+        IconKind::Tool(Tool::Marker)    => MARKER,
+        IconKind::Tool(Tool::Text)      => TEXT,
+        IconKind::Tool(Tool::Step)      => STEP,
+        IconKind::Undo                  => UNDO,
+        IconKind::Redo                  => REDO,
+        IconKind::Pin                   => PIN,
+        IconKind::Copy                  => COPY,
+        IconKind::Save                  => SAVE,
+        IconKind::Close                 => CLOSE,
+        IconKind::Tool(Tool::Pixelate) | IconKind::Color
+        | IconKind::Thickness | IconKind::Record => "",
+    };
+    if !line.is_empty() { stroke(parse(line), WEIGHT, fg_rgba); }
     match icon {
-        IconKind::Tool(Tool::Pen) => {
-            // Outlined pen barrel + filled nib triangle at the lower-left.
-            // Single stroke weight matches Rectangle / Ellipse / Copy so the
-            // whole tool row reads as a family rather than mixed weights.
-            let mut barrel = PathBuilder::new();
-            barrel.move_to(ix0 + 3.0,  iy1 - 2.0);
-            barrel.line_to(ix0 + 6.0,  iy1 + 1.0);
-            barrel.line_to(ix1 + 1.0,  iy0 + 6.0);
-            barrel.line_to(ix1 - 2.0,  iy0 + 3.0);
-            barrel.close();
-            if let Some(p) = barrel.finish() {
-                pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-            }
-            // Nib — small filled triangle at the lower-left tip of the barrel.
-            let mut nib = PathBuilder::new();
-            nib.move_to(ix0 - 1.0,  iy1 + 2.0);
-            nib.line_to(ix0 + 3.0,  iy1 - 2.0);
-            nib.line_to(ix0 + 6.0,  iy1 + 1.0);
-            nib.close();
-            if let Some(p) = nib.finish() {
-                pixmap.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
-            }
-        }
-        IconKind::Tool(Tool::Line) => {
-            let mut pb = PathBuilder::new();
-            pb.move_to(ix0, iy1);
-            pb.line_to(ix1, iy0);
-            if let Some(p) = pb.finish() {
-                pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-            }
-        }
-        IconKind::Tool(Tool::Arrow) => {
-            let mut pb = PathBuilder::new();
-            pb.move_to(ix0, iy1);
-            pb.line_to(ix1, iy0);
-            // Arrowhead — two short strokes back from tip
-            pb.move_to(ix1, iy0);
-            pb.line_to(ix1 - 7.0, iy0);
-            pb.move_to(ix1, iy0);
-            pb.line_to(ix1, iy0 + 7.0);
-            if let Some(p) = pb.finish() {
-                pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-            }
-        }
-        IconKind::Tool(Tool::Rectangle) => {
-            if let Some(r) = Rect::from_xywh(ix0, iy0, ix1 - ix0, iy1 - iy0) {
-                let mut pb = PathBuilder::new();
-                pb.push_rect(r);
-                if let Some(p) = pb.finish() {
-                    pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-                }
-            }
-        }
-        IconKind::Tool(Tool::Ellipse) => {
-            if let Some(r) = Rect::from_xywh(ix0, iy0, ix1 - ix0, iy1 - iy0) {
-                let mut pb = PathBuilder::new();
-                pb.push_oval(r);
-                if let Some(p) = pb.finish() {
-                    pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-                }
-            }
-        }
-        IconKind::Tool(Tool::Marker) => {
-            // Highlighter body — filled rounded rect with a slanted tip on top.
-            if let Some(body) = Rect::from_xywh(ix0 + 2.0, iy0 + 6.0, ix1 - ix0 - 4.0, iy1 - iy0 - 6.0) {
-                let mut pb = PathBuilder::new();
-                pb.push_rect(body);
-                if let Some(p) = pb.finish() {
-                    pixmap.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
-                }
-            }
-            if let Some(tip) = Rect::from_xywh(ix0 + 4.0, iy0, ix1 - ix0 - 8.0, 6.0) {
-                let mut pb = PathBuilder::new();
-                pb.push_rect(tip);
-                if let Some(p) = pb.finish() {
-                    pixmap.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
-                }
-            }
-        }
-        IconKind::Tool(Tool::Text) => {
-            // Bold "T" — top bar + vertical stem.
-            let bold = Stroke { width: 3.0, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
-            let mut pb = PathBuilder::new();
-            pb.move_to(ix0, iy0 + 1.0);
-            pb.line_to(ix1, iy0 + 1.0);
-            pb.move_to(cx, iy0 + 1.0);
-            pb.line_to(cx, iy1);
-            if let Some(p) = pb.finish() {
-                pixmap.stroke_path(&p, &paint, &bold, Transform::identity(), None);
-            }
-        }
-        IconKind::Tool(Tool::Step) => {
-            // Outlined circle (matches Ellipse / Rectangle) with a stroked
-            // "1" inside, so it reads as a numbered step rather than a Color
-            // swatch (which is a filled disc).
-            let r = (ix1 - ix0).min(iy1 - iy0) / 2.0 - 1.0;
-            let mut circle = PathBuilder::new();
-            circle.push_circle(cx, cy, r);
-            if let Some(p) = circle.finish() {
-                pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-            }
-            let mut one = PathBuilder::new();
-            one.move_to(cx - 2.2, cy - r * 0.30);
-            one.line_to(cx + 0.4, cy - r * 0.62);
-            one.line_to(cx + 0.4, cy + r * 0.55);
-            if let Some(p) = one.finish() {
-                pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-            }
-        }
+        IconKind::Tool(Tool::Step) | IconKind::Record => stroke(circle(7.5), WEIGHT, fg_rgba),
+        // A ring in the icon color keeps a black or grey swatch visible.
+        IconKind::Color     => stroke(circle(8.2), 1.3, dim(0.75)),
+        IconKind::Thickness => stroke(parse("M5.5 12 L18.5 12"), thickness.clamp(2.0, 8.0) * 0.75, fg_rgba),
+        _ => {}
+    }
+
+    let mut fill = |path: Option<Path>, color: [u8; 4]| {
+        if let Some(p) = path { pixmap.fill_path(&p, &paint(color), FillRule::Winding, place, None); }
+    };
+    match icon {
         IconKind::Tool(Tool::Pixelate) => {
-            // 3×3 mosaic with varying opacity — reads as "low-res / pixelated"
-            // rather than a chessboard. Corner cells are dim, edges medium,
-            // center solid.
-            let cw_step = (ix1 - ix0) / 3.0;
-            let ch_step = (iy1 - iy0) / 3.0;
-            // (col, row) → alpha multiplier
-            let alphas: [[u8; 3]; 3] = [
-                [110, 170, 110],
-                [170, 255, 170],
-                [110, 170, 110],
-            ];
-            for gy in 0..3 {
-                for gx in 0..3 {
-                    let mut cell_paint = Paint::default();
-                    let a = alphas[gy][gx];
-                    cell_paint.set_color_rgba8(fg_rgba[0], fg_rgba[1], fg_rgba[2],
-                                                ((fg_rgba[3] as u16 * a as u16) / 255) as u8);
-                    cell_paint.anti_alias = true;
-                    if let Some(r) = Rect::from_xywh(
-                        ix0 + gx as f32 * cw_step + 0.5,
-                        iy0 + gy as f32 * ch_step + 0.5,
-                        cw_step - 1.0, ch_step - 1.0,
-                    ) {
-                        let mut pb = PathBuilder::new();
-                        pb.push_rect(r);
-                        if let Some(p) = pb.finish() {
-                            pixmap.fill_path(&p, &cell_paint, FillRule::Winding, Transform::identity(), None);
-                        }
-                    }
-                }
-            }
+            fill(parse(MOSAIC),  fg_rgba);
+            fill(parse(MOSAIC2), dim(0.4));
         }
-        IconKind::Color => {
-            // Filled disc using the active stroke color.
-            let c = accent_rgba.unwrap_or(fg_rgba);
-            let mut p2 = Paint::default();
-            p2.set_color_rgba8(c[0], c[1], c[2], c[3]);
-            p2.anti_alias = true;
-            let r = (ix1 - ix0).min(iy1 - iy0) / 2.0 - 1.0;
-            let mut pb = PathBuilder::new();
-            pb.push_circle(cx, cy, r);
-            if let Some(p) = pb.finish() {
-                pixmap.fill_path(&p, &p2, FillRule::Winding, Transform::identity(), None);
-            }
-        }
-        IconKind::Thickness => {
-            // Horizontal stroke at the active thickness.
-            let s2 = Stroke { width: thickness.max(2.0).min(8.0), line_cap: LineCap::Round, ..Default::default() };
-            let mut pb = PathBuilder::new();
-            pb.move_to(ix0, cy);
-            pb.line_to(ix1, cy);
-            if let Some(p) = pb.finish() {
-                pixmap.stroke_path(&p, &paint, &s2, Transform::identity(), None);
-            }
-        }
-        IconKind::Undo => {
-            // Rounded counter-clockwise arc through the top, ending at the
-            // lower-left with an arrowhead pointing down — clearly "go back."
-            use std::f32::consts::PI;
-            let r = ((ix1 - ix0).min(iy1 - iy0) / 2.0 - 1.5).max(4.0);
-            let start_a =  PI / 4.0;             // 4-5 o'clock
-            let end_a   = -PI * 5.0 / 4.0;       // sweeps CCW through top to 8 o'clock
-            let segments = 28;
-            let mut pb = PathBuilder::new();
-            let mut last = (0.0f32, 0.0f32);
-            for i in 0..=segments {
-                let t = i as f32 / segments as f32;
-                let a = start_a + (end_a - start_a) * t;
-                let x = cx + r * a.cos();
-                let y = cy + r * a.sin();
-                if i == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
-                last = (x, y);
-            }
-            // Arrowhead at the lower-left endpoint, pointing back along the
-            // arc's tangent (down-and-into-arc).
-            let tan_a  = end_a - PI / 2.0;
-            let back_a = tan_a + PI;
-            let ah = 4.5f32;
-            pb.move_to(last.0, last.1);
-            pb.line_to(last.0 + ah * (back_a + 0.55).cos(),
-                       last.1 + ah * (back_a + 0.55).sin());
-            pb.move_to(last.0, last.1);
-            pb.line_to(last.0 + ah * (back_a - 0.55).cos(),
-                       last.1 + ah * (back_a - 0.55).sin());
-            if let Some(p) = pb.finish() {
-                pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-            }
-        }
-        IconKind::Redo => {
-            // Mirror of Undo — clockwise arc through the top, ending at the
-            // lower-right with arrowhead pointing down ("go forward").
-            use std::f32::consts::PI;
-            let r = ((ix1 - ix0).min(iy1 - iy0) / 2.0 - 1.5).max(4.0);
-            let start_a =  PI * 3.0 / 4.0;       // 7-8 o'clock
-            let end_a   = -PI / 4.0 + 2.0 * PI;  // sweeps CW through top to 4 o'clock
-            let segments = 28;
-            let mut pb = PathBuilder::new();
-            let mut last = (0.0f32, 0.0f32);
-            for i in 0..=segments {
-                let t = i as f32 / segments as f32;
-                let a = start_a + (end_a - start_a) * t;
-                let x = cx + r * a.cos();
-                let y = cy + r * a.sin();
-                if i == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
-                last = (x, y);
-            }
-            let tan_a  = end_a + PI / 2.0;
-            let back_a = tan_a + PI;
-            let ah = 4.5f32;
-            pb.move_to(last.0, last.1);
-            pb.line_to(last.0 + ah * (back_a + 0.55).cos(),
-                       last.1 + ah * (back_a + 0.55).sin());
-            pb.move_to(last.0, last.1);
-            pb.line_to(last.0 + ah * (back_a - 0.55).cos(),
-                       last.1 + ah * (back_a - 0.55).sin());
-            if let Some(p) = pb.finish() {
-                pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-            }
-        }
-        IconKind::Pin => {
-            // Google-Maps-style location pin: teardrop body with a hole.
-            // The body is a filled shape — a circle on top tapering to a point
-            // at the bottom. The hole is a small stroked circle at the center
-            // of the round top so the silhouette reads as a marker.
-            let head_r  = 6.0;
-            let head_cy = iy0 + 2.0 + head_r;
-            let tip_y   = iy1;
-            // Teardrop: arc from left-of-head down to tip, then up to right-of-head.
-            let mut body = PathBuilder::new();
-            body.move_to(cx - head_r, head_cy);
-            body.cubic_to(
-                cx - head_r,  head_cy + head_r * 0.6,
-                cx - 2.5,     tip_y - 2.0,
-                cx,           tip_y,
-            );
-            body.cubic_to(
-                cx + 2.5,     tip_y - 2.0,
-                cx + head_r,  head_cy + head_r * 0.6,
-                cx + head_r,  head_cy,
-            );
-            // Close the top with a semicircle.
-            body.cubic_to(
-                cx + head_r,  head_cy - head_r * 1.1,
-                cx - head_r,  head_cy - head_r * 1.1,
-                cx - head_r,  head_cy,
-            );
-            body.close();
-            if let Some(p) = body.finish() {
-                pixmap.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
-            }
-            // Punch the marker hole out of the head with a clear-blend circle.
-            let mut hole_paint = Paint::default();
-            hole_paint.set_color_rgba8(0, 0, 0, 0);
-            hole_paint.anti_alias = true;
-            hole_paint.blend_mode = tiny_skia::BlendMode::Clear;
-            let mut hole = PathBuilder::new();
-            hole.push_circle(cx, head_cy, 2.4);
-            if let Some(p) = hole.finish() {
-                pixmap.fill_path(&p, &hole_paint, FillRule::Winding, Transform::identity(), None);
-            }
-        }
-        IconKind::Copy => {
-            // Page-with-shadow: two identical stroked rects, the back one
-            // offset down-and-right so it reads as a copy stack rather than
-            // two arbitrary rectangles.
-            let off  = 4.0;
-            let w    = ix1 - ix0 - off;
-            let h    = iy1 - iy0 - off;
-            if let Some(back) = Rect::from_xywh(ix0 + off, iy0 + off, w, h) {
-                let mut pb = PathBuilder::new();
-                pb.push_rect(back);
-                if let Some(p) = pb.finish() {
-                    pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-                }
-            }
-            if let Some(front) = Rect::from_xywh(ix0, iy0, w, h) {
-                let mut pb = PathBuilder::new();
-                pb.push_rect(front);
-                if let Some(p) = pb.finish() {
-                    pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-                }
-            }
-        }
-        IconKind::Save => {
-            // 3.5" floppy disk: square body with one chamfered top-right
-            // corner, a metal shutter strip across the top, and a paper-label
-            // rectangle filling the lower half.
-            let chamfer = 4.0;
-            let mut body = PathBuilder::new();
-            body.move_to(ix0,           iy0);
-            body.line_to(ix1 - chamfer, iy0);
-            body.line_to(ix1,           iy0 + chamfer);
-            body.line_to(ix1,           iy1);
-            body.line_to(ix0,           iy1);
-            body.close();
-            if let Some(p) = body.finish() {
-                pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-            }
-            // Top shutter strip — filled, with a slot punched on the right.
-            let strip_h = 3.5;
-            let strip_pad = 2.0;
-            if let Some(strip) = Rect::from_xywh(
-                ix0 + strip_pad,
-                iy0 + 1.0,
-                ix1 - ix0 - strip_pad * 2.0 - chamfer * 0.5,
-                strip_h,
-            ) {
-                let mut pb = PathBuilder::new();
-                pb.push_rect(strip);
-                if let Some(p) = pb.finish() {
-                    pixmap.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
-                }
-            }
-            // Paper label — stroked rectangle in the lower portion.
-            if let Some(label) = Rect::from_xywh(
-                ix0 + 2.5,
-                cy + 1.0,
-                ix1 - ix0 - 5.0,
-                iy1 - cy - 3.0,
-            ) {
-                let mut pb = PathBuilder::new();
-                pb.push_rect(label);
-                if let Some(p) = pb.finish() {
-                    pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-                }
-            }
-        }
-        IconKind::Close => {
-            let mut pb = PathBuilder::new();
-            pb.move_to(ix0, iy0);
-            pb.line_to(ix1, iy1);
-            pb.move_to(ix1, iy0);
-            pb.line_to(ix0, iy1);
-            if let Some(p) = pb.finish() {
-                pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-            }
-        }
-        IconKind::Record => {
-            // Outer ring in the foreground color, solid dot inside it. The dot
-            // takes `accent_rgba` when the caller supplies one so the record
-            // red can be used without tinting the ring.
-            let outer = ((ix1 - ix0).min(iy1 - iy0) / 2.0 - 1.0).max(3.0);
-            let mut pb = PathBuilder::new();
-            pb.push_circle(cx, cy, outer);
-            if let Some(p) = pb.finish() {
-                pixmap.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
-            }
-            let c = accent_rgba.unwrap_or(fg_rgba);
-            let mut p2 = Paint::default();
-            p2.set_color_rgba8(c[0], c[1], c[2], c[3]);
-            p2.anti_alias = true;
-            let mut pb = PathBuilder::new();
-            pb.push_circle(cx, cy, (outer - 4.0).max(2.0));
-            if let Some(p) = pb.finish() {
-                pixmap.fill_path(&p, &p2, FillRule::Winding, Transform::identity(), None);
-            }
-        }
+        IconKind::Color  => fill(circle(6.2), accent),
+        IconKind::Record => fill(circle(3.8), accent),
+        _ => {}
     }
 
     blit_pixmap(buf, stride, height, x0, y0, &pixmap);
@@ -465,6 +179,20 @@ fn blit_pixmap(
             let g = g.min(255);
             let b = b.min(255);
             buf[dst_idx] = (r << 16) | (g << 8) | b;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_path_parses_and_stays_on_the_grid() {
+        for d in [SELECT, PEN, LINE, ARROW, RECT, ELLIPSE, MARKER, TEXT, STEP, MOSAIC, MOSAIC2,
+                  UNDO, REDO, PIN, COPY, SAVE, CLOSE] {
+            let b = parse(d).expect(d).bounds();
+            assert!(b.left() >= 3.0 && b.top() >= 3.0 && b.right() <= 21.0 && b.bottom() <= 21.0, "{d}");
         }
     }
 }

@@ -13,7 +13,8 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod bitmap_font;
+mod countdown;
+mod dialog;
 mod editor;
 mod icons;
 mod install_source;

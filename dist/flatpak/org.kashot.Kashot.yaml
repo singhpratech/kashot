@@ -34,8 +34,8 @@ modules:
       - install -Dm644 org.kashot.Kashot.metainfo.xml /app/share/metainfo/org.kashot.Kashot.metainfo.xml
     sources:
       - type: archive
-        url:    https://github.com/singhpratech/kashot/releases/download/v0.7.0/kashot-linux-x86_64.tar.gz
-        sha256: 0d9b8cd64da7f131256b80b1f00bc9723924b3588471db370e1471772292c538
+        url:    https://github.com/singhpratech/kashot/releases/download/v0.8.0/kashot-linux-x86_64.tar.gz
+        sha256: REPLACE_AFTER_v0.8.0_RELEASE_PUBLISHES
         strip-components: 1
       - type: file
         path: org.kashot.Kashot.desktop

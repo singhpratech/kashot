@@ -22,6 +22,26 @@ pub trait Surface {
     fn read(&self, x: i32, y: i32) -> [u8; 4];
     /// Write a fully-opaque RGB pixel. Alpha is dropped on u32 buffers.
     fn write(&mut self, x: i32, y: i32, rgba: [u8; 4]);
+    /// Draw a label. Dialogs override it to draw at device resolution.
+    fn text(&mut self, x: i32, y: i32, scale: i32, text: &str, color: KashotRgba) where Self: Sized {
+        draw_text(self, x, y, scale, text, color);
+    }
+}
+
+/// Limits drawing to `clip` (`x0, y0, x1, y1`) on the surface underneath.
+pub struct ClipSurface<'a, S: Surface> {
+    pub inner: &'a mut S,
+    pub clip:  (i32, i32, i32, i32),
+}
+
+impl<S: Surface> Surface for ClipSurface<'_, S> {
+    fn width(&self)  -> i32 { self.inner.width() }
+    fn height(&self) -> i32 { self.inner.height() }
+    fn read(&self, x: i32, y: i32) -> [u8; 4] { self.inner.read(x, y) }
+    fn write(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
+        let (x0, y0, x1, y1) = self.clip;
+        if x >= x0 && x < x1 && y >= y0 && y < y1 { self.inner.write(x, y, rgba); }
+    }
 }
 
 pub struct U32Surface<'a> {
@@ -207,59 +227,6 @@ pub fn arrow<S: Surface>(s: &mut S, a: Point2, b: Point2, thickness: f32, color:
 
 // ── step number rendering (5×7 bitmap font, 0–9 only) ──────────────────────
 
-/// Each row is 5 bits, bit 4 = leftmost. 7 rows.
-const DIGITS: [[u8; 7]; 10] = [
-    // 0
-    [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-    // 1
-    [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-    // 2
-    [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
-    // 3
-    [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-    // 4
-    [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-    // 5
-    [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-    // 6
-    [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-    // 7
-    [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-    // 8
-    [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-    // 9
-    [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-];
-
-/// Render `n` (0–999) at the given top-left position, scaled by `scale`.
-pub fn draw_number<S: Surface>(s: &mut S, x: i32, y: i32, scale: i32, n: u32, color: KashotRgba) {
-    let mut digits = Vec::new();
-    let mut v = n.min(999);
-    if v == 0 { digits.push(0); } else {
-        while v > 0 { digits.push((v % 10) as usize); v /= 10; }
-    }
-    digits.reverse();
-    let glyph_w = 5 * scale;
-    let gap     = scale;
-    let mut cx  = x;
-    for d in digits {
-        let glyph = &DIGITS[d];
-        for (row, bits) in glyph.iter().enumerate() {
-            for col in 0..5 {
-                let on = (bits >> (4 - col)) & 1 == 1;
-                if on {
-                    for sy in 0..scale {
-                        for sx in 0..scale {
-                            blend(s, cx + col * scale + sx, y + row as i32 * scale + sy, rgba_arr(color));
-                        }
-                    }
-                }
-            }
-        }
-        cx += glyph_w + gap;
-    }
-}
-
 /// Filled disc in alpha-blended source-over.
 pub fn fill_disc<S: Surface>(s: &mut S, cx: i32, cy: i32, r: i32, color: KashotRgba) {
     if r <= 0 { return; }
@@ -274,29 +241,28 @@ pub fn fill_disc<S: Surface>(s: &mut S, cx: i32, cy: i32, r: i32, color: KashotR
     }
 }
 
-/// Render a string starting at (x, y) using the in-tree 5×7 bitmap font.
-/// Same scale convention as `draw_number`: `scale=2` → 10×14 per glyph
-/// with a 2px column gap.
+// ── the app's own labels ───────────────────────────────────────────────────
+
+/// Layout height of a label at scale 1; labels at `scale` occupy
+/// `LABEL_H * scale` and are centered on that box.
+pub const LABEL_H: i32 = 7;
+
+fn label_px(scale: i32) -> f32 { (8 * scale).max(12) as f32 }
+
+/// Width of a label drawn with [`draw_text`].
+pub fn measure_label(text: &str, scale: i32) -> i32 {
+    kashot_core::text::measure(text, label_px(scale)).0.ceil() as i32
+}
+
+/// Draw one of the app's own labels (chips, tooltips, step numbers, the
+/// watermark) in the bundled typeface, top-left at (x, y).
 pub fn draw_text<S: Surface>(s: &mut S, x: i32, y: i32, scale: i32, text: &str, color: KashotRgba) {
-    let mut cx = x;
-    let glyph_w = crate::bitmap_font::GLYPH_W * scale;
-    let gap     = scale;
-    for ch in text.chars() {
-        let g = crate::bitmap_font::glyph(ch);
-        for (row, bits) in g.iter().enumerate() {
-            for col in 0..crate::bitmap_font::GLYPH_W {
-                let on = (bits >> (4 - col)) & 1 == 1;
-                if on {
-                    for sy in 0..scale {
-                        for sx in 0..scale {
-                            blend(s, cx + col * scale + sx, y + row as i32 * scale + sy, rgba_arr(color));
-                        }
-                    }
-                }
-            }
-        }
-        cx += glyph_w + gap;
-    }
+    // Height of the capitals in Noto Sans, as a share of the em.
+    const CAP: f32 = 0.714;
+    let px    = label_px(scale);
+    let block = kashot_core::text::layout(text, px);
+    let baseline = y as f32 + ((LABEL_H * scale) as f32 + px * CAP) / 2.0;
+    blit_text_block(s, x, (baseline - block.ascent).round() as i32, &block, color);
 }
 
 // ── Unicode text (Text annotation) ─────────────────────────────────────────
@@ -304,9 +270,7 @@ pub fn draw_text<S: Surface>(s: &mut S, x: i32, y: i32, scale: i32, text: &str, 
 /// Render `text` with the bundled OFL typeface, anti-aliased, with the block's
 /// top-left corner at (x, y).
 ///
-/// This is the Text *annotation* path — what the user types. `draw_text`
-/// above stays the app's own chrome font (button labels, the dimension chip)
-/// where a crisp ASCII grid is the intended look. `px` is a pixel em-size.
+/// This is the Text *annotation* path — what the user types. `px` is a pixel em-size.
 ///
 /// Glyph coverage arrives as 8-bit alpha from `kashot_core::text` and is
 /// multiplied into the annotation color's own alpha, so it composites through
@@ -351,15 +315,11 @@ pub fn blit_text_block<S: Surface>(
 pub fn step_marker<S: Surface>(s: &mut S, center: Point2, number: u32, color: KashotRgba) {
     const RADIUS: i32 = 14;
     fill_disc(s, center.x as i32, center.y as i32, RADIUS, color);
-    // 5×7 font scaled 2× → 10×14 per digit, with 2px gap.
     let scale = 2;
-    let n = number.min(999);
-    let digits = if n == 0 { 1 } else { (n.ilog10() + 1) as i32 };
-    let total_w = digits * 5 * scale + (digits - 1) * scale;
-    let total_h = 7 * scale;
-    let x = center.x as i32 - total_w / 2;
-    let y = center.y as i32 - total_h / 2;
-    draw_number(s, x, y, scale, number, KashotRgba::WHITE);
+    let label = number.to_string();
+    let x = center.x as i32 - measure_label(&label, scale) / 2;
+    let y = center.y as i32 - LABEL_H * scale / 2;
+    draw_text(s, x, y, scale, &label, KashotRgba::WHITE);
 }
 
 // ── pixelate ────────────────────────────────────────────────────────────────

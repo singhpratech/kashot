@@ -230,6 +230,16 @@ pub fn next_step_number(annotations: &[Annotation]) -> u32 {
         .map_or(1, |n| n.saturating_add(1))
 }
 
+/// `rect` shifted by `(dx, dy)`, stopped at the edges of `bounds` with its
+/// size kept. Both are `(x, y, w, h)`.
+pub fn shift_rect_within(
+    (x, y, w, h): (i32, i32, i32, i32),
+    (dx, dy): (i32, i32),
+    (bx, by, bw, bh): (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    ((x + dx).min(bx + bw - w).max(bx), (y + dy).min(by + bh - h).max(by), w, h)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,5 +451,13 @@ mod tests {
         ];
         assert_eq!(next_step_number(&list), 3);
         assert_eq!(next_step_number(&list[..1]), 2);
+    }
+
+    #[test]
+    fn shifted_rect_keeps_its_size_and_stops_at_the_edges() {
+        let b = (0, 0, 100, 80);
+        assert_eq!(shift_rect_within((10, 10, 20, 20), (5, -3), b),   (15, 7, 20, 20));
+        assert_eq!(shift_rect_within((10, 10, 20, 20), (-50, 0), b),  (0, 10, 20, 20));
+        assert_eq!(shift_rect_within((10, 10, 20, 20), (500, 500), b), (80, 60, 20, 20));
     }
 }

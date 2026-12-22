@@ -5,6 +5,7 @@
 //! registration, tray icon, and OS clipboard. Each module hides its OS-specific
 //! crate behind a thin trait-shaped API.
 
+pub mod autostart;
 pub mod capture;
 /// Portal Screenshot fallback for Wayland sessions where the X11 monitor
 /// enumeration `xcap` needs isn't available.
