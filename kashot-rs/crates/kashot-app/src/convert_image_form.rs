@@ -476,8 +476,15 @@ fn encode_webp(img: &image::DynamicImage, quality: u8, dst: &std::path::Path) ->
     let fed = child.stdin.take().map(|mut i| i.write_all(rgba.as_raw()));
     let out = child.wait_with_output().map_err(|e| format!("ffmpeg: {e}"))?;
     if out.status.success() && matches!(fed, Some(Ok(()))) { return Ok(()); }
-    let err = String::from_utf8_lossy(&out.stderr);
-    Err(err.lines().next().unwrap_or("ffmpeg failed").to_owned())
+    Err(webp_error(&String::from_utf8_lossy(&out.stderr)))
+}
+
+/// Some system ffmpeg builds (Homebrew's, for one) come without libwebp.
+fn webp_error(stderr: &str) -> String {
+    if stderr.contains("Unknown encoder") {
+        return "this ffmpeg can't write WEBP. Set quality to 100% for lossless WEBP.".into();
+    }
+    stderr.lines().next().unwrap_or("ffmpeg failed").to_owned()
 }
 
 fn section_header<S: painter::Surface>(surf: &mut S, text: &str, y: i32) {
@@ -594,6 +601,13 @@ fn render_row<S: painter::Surface>(
 #[cfg(test)]
 mod webp_tests {
     use super::*;
+
+    #[test]
+    fn a_missing_webp_encoder_says_what_to_do() {
+        assert!(webp_error("[vost#0:0 @ 0x1] Unknown encoder 'libwebp'").contains("100%"));
+        assert_eq!(webp_error("disk full\nmore"), "disk full");
+        assert_eq!(webp_error(""), "ffmpeg failed");
+    }
 
     #[test]
     fn webp_quality_changes_the_file_size() {

@@ -90,6 +90,7 @@ jobs:
           chmod +x /tmp/ffstatic/ffmpeg
           /tmp/ffstatic/ffmpeg -version | head -1
           echo "KASHOT_FFMPEG=/tmp/ffstatic/ffmpeg" >> "$GITHUB_ENV"
+          echo "/tmp/ffstatic" >> "$GITHUB_PATH"
 
       - run: cargo build --release --bin kashot
 
@@ -150,6 +151,7 @@ jobs:
           chmod +x /tmp/ffstatic/ffmpeg
           /tmp/ffstatic/ffmpeg -version | head -1
           echo "KASHOT_FFMPEG=/tmp/ffstatic/ffmpeg" >> "$GITHUB_ENV"
+          echo "/tmp/ffstatic" >> "$GITHUB_PATH"
 
       - run: cargo build --release --bin kashot
 
@@ -197,6 +199,7 @@ jobs:
           Invoke-WebRequest -Uri $url -OutFile $ffmpeg
           if (-not (Test-Path $ffmpeg)) { throw "ffmpeg.exe download failed" }
           echo "KASHOT_FFMPEG=$ffmpeg" >> $env:GITHUB_ENV
+          echo "$env:RUNNER_TEMP" >> $env:GITHUB_PATH
 
       - run: cargo build --release --bin kashot
 
@@ -288,13 +291,29 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: kashot-rs }
 
-      - name: Install ffmpeg
-        # Bundled next to the release binary by kashot-app/build.rs via
-        # KASHOT_FFMPEG, so Convert-video and (future) recording on macOS
-        # work without a system install on end-user machines.
+      - name: Download static ffmpeg for bundling
+        id: ffbundle
+        # Pulled from the KASHOT-OWNED mirror release (deps-ffmpeg-v1), NOT a
+        # third-party server — see .github/workflows/mirror-ffmpeg.yml. A
+        # statically linked, arch-matched ffmpeg so audio screen recording
+        # (mic via avfoundation) works out of the box with no `brew install
+        # ffmpeg` on the end user's machine. Fetched before the build and put
+        # on PATH so the tests run against the ffmpeg that ships.
         run: |
-          brew install ffmpeg
-          echo "KASHOT_FFMPEG=$(which ffmpeg)" >> $GITHUB_ENV
+          set -euxo pipefail
+          case "${{ matrix.label }}" in
+            arm64) asset=ffmpeg-macos-arm64 ;;
+            x64)   asset=ffmpeg-macos-amd64 ;;
+            *) echo "unknown label ${{ matrix.label }}"; exit 1 ;;
+          esac
+          mkdir -p dist/ffmpeg-bundle
+          curl -fL --retry 3 -o dist/ffmpeg-bundle/ffmpeg \
+            "https://github.com/singhpratech/kashot/releases/download/deps-ffmpeg-v1/${asset}"
+          chmod +x dist/ffmpeg-bundle/ffmpeg
+          # Sanity-check it actually runs on this arch.
+          dist/ffmpeg-bundle/ffmpeg -version | head -1
+          echo "KASHOT_FFMPEG=$PWD/dist/ffmpeg-bundle/ffmpeg" >> "$GITHUB_ENV"
+          echo "$PWD/dist/ffmpeg-bundle" >> "$GITHUB_PATH"
 
       - run: cargo build --release --bin kashot --target ${{ matrix.target }}
 
@@ -344,27 +363,6 @@ jobs:
       # with the macOS runner image.
       - name: Install create-dmg
         run: brew install create-dmg
-
-      - name: Download static ffmpeg for bundling
-        id: ffbundle
-        # Pulled from the KASHOT-OWNED mirror release (deps-ffmpeg-v1), NOT a
-        # third-party server — see .github/workflows/mirror-ffmpeg.yml. A
-        # statically linked, arch-matched ffmpeg so audio screen recording
-        # (mic via avfoundation) works out of the box with no `brew install
-        # ffmpeg` on the end user's machine.
-        run: |
-          set -euxo pipefail
-          case "${{ matrix.label }}" in
-            arm64) asset=ffmpeg-macos-arm64 ;;
-            x64)   asset=ffmpeg-macos-amd64 ;;
-            *) echo "unknown label ${{ matrix.label }}"; exit 1 ;;
-          esac
-          mkdir -p dist/ffmpeg-bundle
-          curl -fL --retry 3 -o dist/ffmpeg-bundle/ffmpeg \
-            "https://github.com/singhpratech/kashot/releases/download/deps-ffmpeg-v1/${asset}"
-          chmod +x dist/ffmpeg-bundle/ffmpeg
-          # Sanity-check it actually runs on this arch.
-          dist/ffmpeg-bundle/ffmpeg -version | head -1
 
       - name: Derive version string
         id: ver
