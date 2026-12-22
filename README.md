@@ -1,43 +1,249 @@
 <div align="center">
 
-<img src="docs/assets/kashot-256.png" width="140" height="140" alt="KAShot" />
+<img src="docs/assets/kashot-256.png" width="112" height="112" alt="KAShot logo" />
 
 # KAShot
 
-### The lightweight screenshot tool every platform deserves.
+**Drag a region. Annotate. Save, copy, pin or record.**
 
-**Drag a region. Annotate. Save, copy, pin, record. Stop screenshotting — start kashoting.**
+The same lightweight screenshot tool on Windows, Linux and macOS.
 
-[**kashot.org**](https://kashot.org)
-&nbsp;·&nbsp; [Download](https://kashot.org/#download)
-&nbsp;·&nbsp; [Roadmap](PLAN.md)
-&nbsp;·&nbsp; [Architecture](ARCHITECTURE.md)
+[**Website**](https://kashot.org) &nbsp;·&nbsp; [**Download**](#download) &nbsp;·&nbsp; [Install](#install) &nbsp;·&nbsp; [Shortcuts](#keyboard-shortcuts) &nbsp;·&nbsp; [Roadmap](PLAN.md)
 
-[![License](https://img.shields.io/badge/license-Apache--2.0-22c55e.svg)](LICENSE)
-![Platform](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-0ea5e9)
-![Binary](https://img.shields.io/badge/binary-4--10MB%20stripped-eab308)
-![No telemetry](https://img.shields.io/badge/telemetry-none-ec4899)
-[![Build](https://github.com/singhpratech/kashot/actions/workflows/build-rust.yml/badge.svg)](https://github.com/singhpratech/kashot/actions)
+[![Release](https://img.shields.io/github/v/release/singhpratech/kashot?color=22c55e&label=release)](https://github.com/singhpratech/kashot/releases/latest)
+[![Build](https://github.com/singhpratech/kashot/actions/workflows/build-rust.yml/badge.svg)](https://github.com/singhpratech/kashot/actions/workflows/build-rust.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-0ea5e9.svg)](LICENSE)
+[![Website](https://img.shields.io/badge/website-kashot.org-14b8a6)](https://kashot.org)
+[![Snap Store](https://img.shields.io/snapcraft/v/kashot/latest/stable?label=snap&color=e95420)](https://snapcraft.io/kashot)
+
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-0ea5e9)
+![Rust](https://img.shields.io/badge/made%20with-Rust-b7410e?logo=rust)
+![Size](https://img.shields.io/badge/program-4--10%20MB-eab308)
+![Telemetry](https://img.shields.io/badge/telemetry-none-ec4899)
+
+[![Download for Windows](https://img.shields.io/badge/Download-Windows-0078d4?style=for-the-badge)](https://github.com/singhpratech/kashot/releases/latest/download/Kashot.msi)
+[![Download for Linux](https://img.shields.io/badge/Download-Linux-e8a317?style=for-the-badge)](https://github.com/singhpratech/kashot/releases/latest/download/kashot-x86_64.AppImage)
+[![Download for macOS](https://img.shields.io/badge/Download-macOS-444444?style=for-the-badge)](https://github.com/singhpratech/kashot/releases/latest/download/Kashot-macos-arm64.dmg)
+
+<br>
+
+<img src="docs/assets/screenshots/editor.png" width="860" alt="The KAShot editor open over a chart: a box, an arrow, a numbered step and a text label drawn on the selected region, with the toolbars beside it" />
 
 </div>
 
----
+KAShot sits in your tray until you press the hotkey. Drag over what you want, mark it up in place, and save, copy, pin or record it.
 
-## What is KAShot
+- **Light.** One native Rust program of 4 to 10 MB. No Electron, no Wine, no bundled browser. The downloads are larger because they include ffmpeg for recording and conversion.
+- **The same everywhere.** Same overlay, same shortcuts and same JSON settings on all three systems.
+- **Private.** No accounts, no telemetry, no upsell. Free and open source.
 
-A tray-resident screenshot + screen-recording tool that ships **the same binary discipline** to Windows, Linux, and macOS. No Electron, no Wine, no bundled browser, no accounts, no telemetry. Hit your hotkey → drag → annotate → save / copy / pin / record → done.
+## Download
+
+Every file comes from the [latest release](https://github.com/singhpratech/kashot/releases/latest), with [SHA256 checksums](https://github.com/singhpratech/kashot/releases/latest/download/SHA256SUMS).
+
+| System | File | Good for |
+|:---|:---|:---|
+| **Windows** 10 / 11 | [Kashot.msi](https://github.com/singhpratech/kashot/releases/latest/download/Kashot.msi) | installing, with updates inside the app |
+| | [kashot-windows-x86_64.zip](https://github.com/singhpratech/kashot/releases/latest/download/kashot-windows-x86_64.zip) | running without installing |
+| **Linux** x86_64 | [kashot-x86_64.AppImage](https://github.com/singhpratech/kashot/releases/latest/download/kashot-x86_64.AppImage) | one file, nothing to install |
+| | [kashot-linux-x86_64.tar.gz](https://github.com/singhpratech/kashot/releases/latest/download/kashot-linux-x86_64.tar.gz) | unpacking it yourself |
+| **Linux** arm64 | [kashot-linux-arm64.tar.gz](https://github.com/singhpratech/kashot/releases/latest/download/kashot-linux-arm64.tar.gz) | Raspberry Pi 4/5, Ampere, Graviton, Asahi |
+| **macOS** Apple Silicon | [Kashot-macos-arm64.dmg](https://github.com/singhpratech/kashot/releases/latest/download/Kashot-macos-arm64.dmg) | M1 and newer |
+| **macOS** Intel | [Kashot-macos-x64.dmg](https://github.com/singhpratech/kashot/releases/latest/download/Kashot-macos-x64.dmg) | Intel Macs |
+
+## Install
+
+### Windows
+
+[**Download the .msi**](https://github.com/singhpratech/kashot/releases/latest/download/Kashot.msi) or the [portable .zip](https://github.com/singhpratech/kashot/releases/latest/download/kashot-windows-x86_64.zip), or run this in PowerShell:
+
+```powershell
+iwr -useb https://kashot.org/install.ps1 | iex
+```
+
+<details>
+<summary>Scoop</summary>
+
+```powershell
+scoop install https://raw.githubusercontent.com/singhpratech/kashot/main/dist/scoop/kashot.json
+```
+
+</details>
+
+### Linux
+
+The installer picks the x86_64 or arm64 build and puts it in `~/.local/bin`:
+
+```bash
+curl -fsSL https://kashot.org/install.sh | sh
+```
+
+<details>
+<summary>Snap, Flatpak, AppImage or tarball</summary>
+
+```bash
+# Snap
+sudo snap install kashot
+
+# Flatpak, from KAShot's own repository
+flatpak remote-add --if-not-exists kashot https://repo.kashot.org/kashot.flatpakrepo
+flatpak install kashot org.kashot.Kashot
+
+# AppImage, x86_64
+curl -fLO https://github.com/singhpratech/kashot/releases/latest/download/kashot-x86_64.AppImage
+chmod +x kashot-x86_64.AppImage && ./kashot-x86_64.AppImage
+
+# Tarball, x86_64
+curl -L https://github.com/singhpratech/kashot/releases/latest/download/kashot-linux-x86_64.tar.gz | tar -xz
+./kashot/kashot
+
+# Tarball, arm64 (Raspberry Pi 4/5, Ampere, Graviton, Asahi)
+curl -L https://github.com/singhpratech/kashot/releases/latest/download/kashot-linux-arm64.tar.gz | tar -xz
+./kashot/kashot
+```
+
+</details>
+
+### macOS
+
+Download the .dmg for [**Apple Silicon**](https://github.com/singhpratech/kashot/releases/latest/download/Kashot-macos-arm64.dmg) or [**Intel**](https://github.com/singhpratech/kashot/releases/latest/download/Kashot-macos-x64.dmg) and drag KAShot to Applications.
+
+The app isn't signed yet, so macOS blocks the first launch. Open it once, dismiss the warning, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
+
+<details>
+<summary>Terminal alternative to Open Anyway</summary>
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Kashot.app
+```
+
+</details>
+
+Chocolatey, AUR and Homebrew packages are on the way.
+
+## What it does
+
+**Capture**
+- Select a region with a 7× magnifier, then move it or resize it from any edge or corner.
+- Capture the full screen in one click, or start a capture after 3, 5 or 10 seconds with an on-screen countdown.
+- Work across every monitor, and set your own hotkeys (`PrintScreen` by default).
+
+**Annotate**
+- Nine tools: pen, line, arrow, rectangle, ellipse, marker, text, numbered steps and blur / pixelate.
+- Four palettes of 16 colors plus a custom color picker. Your last tool, color and thickness are remembered.
+- Select, move or delete anything you have drawn, with full undo and redo.
+
+**Save and share**
+- Save as PNG, JPG or BMP, copy to the clipboard, or pin the capture on top of your other windows.
+- Add an optional watermark with your own text, position and opacity.
+
+**Record**
+- Record the screen or one region to MP4, with microphone and system audio. No extra audio driver needed.
+- Draw on a finished recording along a timeline. The result is a new file, and the original stays untouched.
+
+**Convert**
+- Images to PNG, JPG, WEBP or BMP. MP4 recordings to MOV, WEBM, MKV or GIF.
 
 <div align="center">
-
-| Capture | Annotate | Save / Share |
-|:---:|:---:|:---:|
-| 🎯 Pixel-accurate region select with 7× live magnifier | ✏️ 9 tools, 4 palettes, 16 swatches each | 💾 PNG · JPG · BMP · clipboard · pin-to-screen |
-| 🖥️ Spans every monitor, single virtual desktop | ⌨️ Single-key shortcuts for every tool | 🎬 Screen recording → MP4 with mic + system audio |
-| ⏱️ Capture-in-3s / 5s / 10s with tray countdown | 🔢 Numbered steps, blur / pixelate, free-text | 🔄 Convert image · MP4 → MOV/WEBM/MKV/GIF |
-
+<br>
+<img src="docs/assets/screenshots/capture-with-watermark.png" width="700" alt="An annotated capture pinned on top of the desktop, with a small KAShot watermark in the corner" />
+<br>
+<sub>A capture pinned to the desktop, with the optional watermark.</sub>
 </div>
 
----
+## Keyboard shortcuts
+
+Once a region is selected:
+
+| Tool | Key | Action | Key |
+|:---|:---:|:---|:---:|
+| Select / move | <kbd>S</kbd> | Undo | <kbd>Ctrl</kbd>+<kbd>Z</kbd> |
+| Pen | <kbd>P</kbd> | Redo | <kbd>Ctrl</kbd>+<kbd>Y</kbd> |
+| Line | <kbd>L</kbd> | Copy | <kbd>Ctrl</kbd>+<kbd>C</kbd> |
+| Arrow | <kbd>A</kbd> | Save | <kbd>Ctrl</kbd>+<kbd>S</kbd> |
+| Rectangle | <kbd>R</kbd> | Pin | <kbd>Ctrl</kbd>+<kbd>P</kbd> |
+| Ellipse | <kbd>E</kbd> | Straight line, square, circle | hold <kbd>Shift</kbd> |
+| Marker | <kbd>M</kbd> | Nudge | arrow keys |
+| Text | <kbd>T</kbd> | Cancel / close | <kbd>Esc</kbd> |
+| Numbered step | <kbd>N</kbd> | | |
+| Blur / pixelate | <kbd>B</kbd> | | |
+
+## Good to know
+
+<details>
+<summary><b>Linux: X11 and Wayland</b></summary>
+<br>
+
+One program supports both and picks its backend at launch. Wayland doesn't let apps grab keys or read the screen directly, so KAShot goes through `xdg-desktop-portal` there:
+
+| | X11 | Wayland |
+|---|---|---|
+| Global hotkey | direct key grab | GlobalShortcuts portal; your desktop assigns and lists the binding |
+| Screenshot | direct | GNOME Shell, Screenshot portal or `wlr-screencopy`, whichever your desktop provides |
+| Screen recording | `x11grab` | ScreenCast portal + PipeWire; you pick a screen to share, once per session |
+
+On Wayland you need `xdg-desktop-portal` and the backend for your desktop (`xdg-desktop-portal-gnome`, `-kde`, `-wlr`, …). If one isn't running, KAShot says so and points you at the tray menu.
+
+</details>
+
+<details>
+<summary><b>How recording works on each system</b></summary>
+<br>
+
+| | System audio | Floating STOP button |
+|---|---|---|
+| Windows | WASAPI loopback | yes, kept out of the recording |
+| macOS | ScreenCaptureKit | yes, kept out of the recording |
+| Linux X11 | PulseAudio monitor | for region recordings, when it fits outside the region |
+| Linux Wayland | PulseAudio monitor | no |
+
+You can always stop a recording from the tray.
+
+</details>
+
+<details>
+<summary><b>Build from source</b></summary>
+<br>
+
+```sh
+cd kashot-rs
+cargo test -p kashot-core             # pure logic, no system packages needed
+cargo build --release --bin kashot
+./target/release/kashot
+```
+
+Windows and macOS need no extra system packages. On Debian or Ubuntu:
+
+```sh
+sudo apt install pkg-config libwayland-dev libxkbcommon-dev libxcb*-dev \
+                 libgtk-3-dev libdbus-1-dev libayatana-appindicator3-dev \
+                 libpipewire-0.3-dev libgbm-dev libxdo-dev libssl-dev ffmpeg
+```
+
+The build copies ffmpeg next to the program. For a build you plan to share, point it at a static one:
+
+```sh
+KASHOT_FFMPEG=/path/to/static/ffmpeg cargo build --release --bin kashot
+```
+
+</details>
+
+<details>
+<summary><b>Project layout</b></summary>
+<br>
+
+```text
+kashot-rs/crates/kashot-core      tools, annotations, settings: pure logic
+kashot-rs/crates/kashot-platform  capture, hotkey, tray, recorder, clipboard
+kashot-rs/crates/kashot-app       the program: editor and dialogs
+docs/                             the kashot.org website
+dist/, snap/                      packaging for each channel
+icons/                            icon pack for every platform
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how it fits together and [PLAN.md](PLAN.md) for the roadmap.
+
+</details>
 
 ## The story
 
@@ -51,263 +257,19 @@ So I started building. The first cut was a Windows-only C# / WinForms app. Once 
 
 That's KAShot. Lightweight. One workflow. Everywhere.
 
-— [PrateekSingh](https://github.com/singhpratech)
+— [Prateek Singh](https://theaivibe.org/about)
 
----
+## Contributing
 
-## Install
-
-<table>
-<tr>
-<th width="33%" align="center">
-
-<img src="docs/assets/kashot-64.png" width="40" alt="Win"/><br>**Windows**
-
-</th>
-<th width="33%" align="center">
-
-<img src="docs/assets/kashot-64.png" width="40" alt="Linux"/><br>**Linux**
-
-</th>
-<th width="33%" align="center">
-
-<img src="docs/assets/kashot-64.png" width="40" alt="macOS"/><br>**macOS**
-
-</th>
-</tr>
-<tr>
-<td valign="top">
-
-[**Download .msi**](https://github.com/singhpratech/kashot/releases/latest/download/Kashot.msi) &nbsp;·&nbsp;
-[portable .zip](https://github.com/singhpratech/kashot/releases/latest/download/kashot-windows-x86_64.zip)
-
-MSI installs + self-updates in-app. The .zip is the same binary, no install. Same Rust binary that ships on Linux and macOS.
-
-```powershell
-# one-liner
-iwr -useb https://kashot.org/install.ps1 | iex
-```
-
-```powershell
-# scoop — manifest ships in-repo today
-scoop install https://raw.githubusercontent.com/singhpratech/kashot/main/dist/scoop/kashot.json
-# chocolatey (queued)
-choco install kashot
-```
-
-</td>
-<td valign="top">
-
-```bash
-curl -fsSL https://kashot.org/install.sh | sh
-```
-
-One-liner auto-detects **x86_64** and **arm64**, downloads the matching tarball, drops the binary in `~/.local/bin`. Or fetch the tarball directly:
-
-```bash
-# x86_64
-curl -L https://github.com/singhpratech/kashot/releases/latest/download/kashot-linux-x86_64.tar.gz | tar -xz
-# arm64 (Raspberry Pi 4/5, Ampere, Graviton, Asahi)
-curl -L https://github.com/singhpratech/kashot/releases/latest/download/kashot-linux-arm64.tar.gz | tar -xz
-./kashot/kashot
-```
-
-```bash
-# Flatpak (official self-hosted repo)
-flatpak remote-add --if-not-exists kashot https://repo.kashot.org/kashot.flatpakrepo
-flatpak install kashot org.kashot.Kashot
-
-# AppImage — single file, no install
-curl -fLO https://github.com/singhpratech/kashot/releases/latest/download/kashot-x86_64.AppImage
-chmod +x kashot-x86_64.AppImage && ./kashot-x86_64.AppImage
-
-sudo snap install kashot          # Snap
-yay -S kashot                     # AUR (coming soon)
-```
-
-</td>
-<td valign="top">
-
-[**Apple Silicon .dmg**](https://github.com/singhpratech/kashot/releases/latest/download/Kashot-macos-arm64.dmg) &nbsp;·&nbsp;
-[Intel .dmg](https://github.com/singhpratech/kashot/releases/latest/download/Kashot-macos-x64.dmg)
-
-Drag to Applications. Unsigned today, so macOS blocks the first launch: open
-Kashot once, dismiss the warning, then go to **System Settings → Privacy &
-Security** and click **Open Anyway**. (Right-click → Open no longer bypasses
-Gatekeeper as of macOS 15.)
-
-```bash
-# terminal alternative to the Open Anyway button
-xattr -dr com.apple.quarantine /Applications/Kashot.app
-
-# coming soon
-brew install --cask kashot
-```
-
-</td>
-</tr>
-</table>
-
----
-
-## What you get out of the box
-
-<div align="center">
-
-|  | Feature |
-|:---:|:---|
-| 🎯 | **Pixel-accurate region select** — 7× live magnifier, drag any edge or corner to resize |
-| ⚡ | **One-click full-screen capture** — tray → *Capture Full Screen* → auto-saved, no editor in the way |
-| ✏️ | **9 annotation tools** — pen, line, arrow, rectangle, ellipse, marker, text, numbered steps, blur / pixelate |
-| 🎨 | **4 palettes × 16 swatches** — Vivid · Highlighter · Pastel · Pro, plus a custom color picker |
-| 📌 | **Pin to screen** — borderless top-most window, drag anywhere on the desktop |
-| 🎬 | **Screen recording** — MP4 with microphone **and system audio on every platform** (PulseAudio monitor on Linux, WASAPI loopback on Windows, ScreenCaptureKit on macOS) — no Stereo Mix / BlackHole driver needed. The floating STOP control keeps itself out of the recording (Windows / macOS; on Linux it appears for region recordings on X11 when it fits outside the region — otherwise, and for full-screen recordings, stop via the tray). Wayland sessions record through the `xdg-desktop-portal` ScreenCast portal — your desktop asks which screen to share when a recording starts (once per Kashot session) |
-| 🖊️ | **Annotate recordings on a timeline** — tray → *Annotate last recording*: drag the timeline to scrub the clip to any moment, draw with the full editor, and pick how long each annotation stays on screen (3 s / 5 s / 10 s / until the clip ends); everything burns into an `_annotated.mp4` copy with audio intact, original untouched |
-| 🔄 | **Format conversion** — PNG ↔ JPG / WEBP / BMP · MP4 → MOV / WEBM / MKV / GIF |
-| 🏷️ | **Watermark** — editable text, 4 anchors, 0–100 % opacity slider |
-| ⌨️ | **Global hotkey** — defaults to `PrintScreen`; remappable via settings. On Linux Wayland the shortcut is requested through the `xdg-desktop-portal` GlobalShortcuts portal, so your desktop has the final say on the binding and lists it under its own keyboard settings |
-| ⏱️ | **Delayed capture** — 3 s / 5 s / 10 s with an on-screen countdown; click it to cancel |
-| 🖥️ | **Multi-monitor** — single virtual-desktop capture, no per-screen switching |
-| 🌗 | **Themed dialogs** — Settings · About · Updates · Convert — same laser-green skin everywhere, dark or light |
-| 🔒 | **No accounts. No telemetry. No upsell.** Free, open source (Apache-2.0) |
-
-</div>
-
----
-
-## Keyboard shortcuts
-
-Once a region is selected:
-
-<table>
-<tr><th colspan="2">Tools</th><th colspan="2">Actions</th></tr>
-<tr>
-<td><kbd>P</kbd> Pen</td><td><kbd>M</kbd> Marker</td>
-<td><kbd>Ctrl</kbd>+<kbd>Z</kbd> Undo</td><td><kbd>Ctrl</kbd>+<kbd>C</kbd> Copy</td>
-</tr>
-<tr>
-<td><kbd>L</kbd> Line</td><td><kbd>T</kbd> Text</td>
-<td><kbd>Ctrl</kbd>+<kbd>Y</kbd> Redo</td><td><kbd>Ctrl</kbd>+<kbd>S</kbd> Save</td>
-</tr>
-<tr>
-<td><kbd>A</kbd> Arrow</td><td><kbd>N</kbd> Numbered step</td>
-<td><kbd>Esc</kbd> Cancel / close</td><td>Drag edges Resize</td>
-</tr>
-<tr>
-<td><kbd>R</kbd> Rectangle</td><td><kbd>B</kbd> Blur / pixelate</td>
-<td><kbd>Shift</kbd> Straight / square</td><td>Arrow keys Nudge</td>
-</tr>
-<tr>
-<td><kbd>E</kbd> Ellipse</td><td></td>
-<td></td><td></td>
-</tr>
-</table>
-
----
-
-## Build from source
-
-The Rust workspace under `kashot-rs/` is the canonical build for every
-platform — same source, same UX on Windows, Linux, and macOS:
-
-```sh
-cd kashot-rs
-cargo test  -p kashot-core               # pure-logic tests, no system deps
-cargo build --release --bin kashot       # 4–10 MB stripped binary
-./target/release/kashot
-```
-
-> The v0.1 Windows-only C# / WinForms build was retired in v0.3.0 once the
-> Rust port covered all three platforms. Git history retains it if you need
-> to look back.
-
-Linux build deps:
-```sh
-sudo apt install libwayland-dev libxkbcommon-dev libxcb*-dev \
-                 libgtk-3-dev libdbus-1-dev libayatana-appindicator3-dev \
-                 libxdo-dev pkg-config ffmpeg
-```
-
-macOS + Windows need no extra system packages — winit, softbuffer, tray-icon, and global-hotkey use Cocoa / Win32 directly.
-
-### Bundling ffmpeg for shipping
-`kashot-rs/crates/kashot-app/build.rs` copies an ffmpeg binary next to the kashot executable so the Convert-video dialog works without a system install. For release builds, point it at a static binary:
-```sh
-KASHOT_FFMPEG=/path/to/static/ffmpeg cargo build --release --bin kashot
-```
-
-Full architecture notes in [`ARCHITECTURE.md`](ARCHITECTURE.md).
-
----
-
-## Project layout
-
-```text
-kashot-rs/             Rust workspace — canonical build on all 3 platforms
-  crates/kashot-core      Tool · Annotation · AppSettings · ThemeColors — pure logic
-  crates/kashot-platform  capture · hotkey · tray · recorder · clipboard
-  crates/kashot-app       tray-resident binary + overlay editor + themed dialogs
-docs/                  kashot.org landing page (GitHub Pages)
-dist/                  package-channel metadata: winget, choco, scoop, brew,
-                       flatpak, AUR, deb, rpm, snap, appimage
-icons/                 branded icon pack (every platform size, one source PNG)
-.github/workflows/     CI: matrix tests + multi-platform release builds (Rust);
-                       CodeQL scan over the workflow YAML
-```
-
----
-
-## Status
-
-| Surface | Windows | Linux | macOS |
-|---|:---:|:---:|:---:|
-| Tray + global hotkey | ✅ | ✅ X11 · ✅ Wayland (portal) | ✅ |
-| Capture + 9-tool overlay editor | ✅ | ✅ | ✅ |
-| Save · Copy · Pin · Watermark | ✅ | ✅ | ✅ |
-| Screen recording (MP4) | ✅ mic + system | ✅ mic + system (X11 + Wayland) | ✅ mic + system |
-| Themed Settings · About · Updates | ✅ | ✅ | ✅ |
-| Image + video format conversion | ✅ | ✅ | ✅ |
-| Release artifact | `.msi` + portable `.zip` | `.tar.gz` (x86_64 + arm64) + AppImage + snap + Flatpak repo | `.dmg` (Apple Silicon + Intel) |
-
-### Linux: X11 and Wayland
-
-Both session types are supported by the same binary, which picks its backend at
-launch. On Wayland there is no key grab and no readable root window, so the
-three things that need one go through `xdg-desktop-portal` instead:
-
-| | X11 | Wayland |
-|---|---|---|
-| Global hotkey | direct key grab | GlobalShortcuts portal — your desktop assigns and lists the binding |
-| Screenshot | direct | GNOME Shell / Screenshot portal / `wlr-screencopy`, whichever your desktop provides |
-| Screen recording | `x11grab` | ScreenCast portal + PipeWire — you pick a screen to share when a recording starts |
-
-That means a working `xdg-desktop-portal` plus the backend for your desktop
-(`xdg-desktop-portal-gnome`, `-kde`, `-wlr`, …) is a runtime requirement on
-Wayland. If one isn't running, Kashot says so and points at the tray menu
-rather than failing quietly.
-
-**One Rust binary, three platforms.** Same source, same editor, same feature set — the `kashot-rs/` workspace is the canonical build on Windows, Linux, and macOS as of v0.3.0. The original C# / WinForms build is retired (history retained in git). See [`PLAN.md`](PLAN.md) § "Architecture invariants" for the settings JSON shape and hotkey wire format.
-
----
+Bug reports and pull requests are welcome: [open an issue](https://github.com/singhpratech/kashot/issues). For security problems, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-Licensed under the **Apache License, Version 2.0** — see [`LICENSE`](LICENSE).
-
-`SPDX-License-Identifier: Apache-2.0`.
-
-Contributions are accepted under the same Apache-2.0 terms (Apache-2.0 §5).
-
-## Credits
-
-Built by [Prateek Singh](https://github.com/singhpratech). Bug reports and PRs welcome at [github.com/singhpratech/kashot](https://github.com/singhpratech/kashot).
-
----
+[Apache License 2.0](LICENSE). Contributions are accepted under the same terms. Bundled components are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 <div align="center">
+<br>
 
-<img src="docs/assets/kashot-64.png" width="48" alt="KAShot" />
-
-[**kashot.org**](https://kashot.org)
+Built by [**Prateek Singh**](https://theaivibe.org/about) &nbsp;·&nbsp; [kashot.org](https://kashot.org)
 
 </div>
