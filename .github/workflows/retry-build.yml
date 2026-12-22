@@ -1,0 +1,54 @@
+# GitHub sometimes has no free macOS machine. The job then never starts and is
+# marked failed after 15 minutes, which turns a healthy commit red. This waits
+# a little and restarts only those jobs. A job that did start and then failed
+# is a real failure: it is left alone and stays red.
+name: Retry build when no machine was free
+
+on:
+  workflow_run:
+    workflows: [ "Build Rust" ]
+    types: [ completed ]
+
+permissions:
+  actions: write
+  checks:  read
+
+concurrency:
+  group: retry-build-${{ github.event.workflow_run.id }}
+
+jobs:
+  retry:
+    name: Restart jobs that never got a machine
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO:     ${{ github.repository }}
+      RUN:      ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Wait, restart, repeat
+        run: |
+          set -euo pipefail
+          for try in 1 2 3 4 5 6 7 8; do
+            until [ "$(gh api "repos/$REPO/actions/runs/$RUN" --jq .status)" = completed ]; do sleep 60; done
+            result=$(gh api "repos/$REPO/actions/runs/$RUN" --jq .conclusion)
+            if [ "$result" != failure ]; then echo "Run finished: $result"; exit 0; fi
+
+            jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN/jobs?filter=latest" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')
+            for job in $jobs; do
+              why=$(gh api "repos/$REPO/check-runs/$job/annotations" \
+                --jq '[.[] | select(.annotation_level == "failure") | .message] | join(" ")')
+              case "$why" in
+                *"not acquired by Runner"*) echo "Job $job never got a machine." ;;
+                *) echo "Job $job is a real failure, leaving the run as it is: $why"; exit 0 ;;
+              esac
+            done
+
+            echo "Restart $try in 5 minutes."
+            sleep 300
+            gh run rerun "$RUN" --failed --repo "$REPO"
+            sleep 60
+          done
+          echo "::warning::Still no machine after 8 restarts."
