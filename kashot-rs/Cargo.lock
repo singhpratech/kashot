@@ -1773,7 +1773,7 @@ dependencies = [
 
 [[package]]
 name = "kashot-app"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1796,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "kashot-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bitflags 2.11.1",
  "chrono",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "kashot-platform"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "arboard",
