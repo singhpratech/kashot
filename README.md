@@ -8,7 +8,7 @@
 
 The same lightweight screenshot tool on Windows, Linux and macOS.
 
-[**Website**](https://kashot.org) &nbsp;·&nbsp; [**Download**](#download) &nbsp;·&nbsp; [Install](#install) &nbsp;·&nbsp; [Shortcuts](#keyboard-shortcuts) &nbsp;·&nbsp; [Roadmap](PLAN.md)
+[**Website**](https://kashot.org) &nbsp;·&nbsp; [Story](#the-story) &nbsp;·&nbsp; [**Download**](#download) &nbsp;·&nbsp; [Install](#install) &nbsp;·&nbsp; [Shortcuts](#keyboard-shortcuts) &nbsp;·&nbsp; [Roadmap](PLAN.md)
 
 [![Release](https://img.shields.io/github/v/release/singhpratech/kashot?color=22c55e&label=release)](https://github.com/singhpratech/kashot/releases/latest)
 [![Build](https://github.com/singhpratech/kashot/actions/workflows/build-rust.yml/badge.svg)](https://github.com/singhpratech/kashot/actions/workflows/build-rust.yml)
@@ -31,11 +31,41 @@ The same lightweight screenshot tool on Windows, Linux and macOS.
 
 </div>
 
+## The story
+
+Three machines. Three different screenshot tools. Three different sets of habits.
+
+On **Windows**, Snipping Tool is fine but its annotation story is "scribble in MS Paint." Greenshot feels frozen in 2014. ShareX has a thousand options I'd never use. On **Linux**, every native option — Flameshot, Shutter, ksnip, GNOME Screenshot — is either heavyweight, opinionated, or missing the basics. On **macOS**, the built-in capture is genuinely good, but nothing else matches it on the other two operating systems I use every day.
+
+I wanted **one** screenshot tool. Same hotkey, same overlay, same shortcuts, same JSON settings — on every machine I touch.
+
+So I started building. The first cut was a Windows-only C# / WinForms app. Once the workflow felt right I ported it to **Rust** so Linux and macOS could have the same thing natively. No Electron. No Wine. No bundled browser. No accounts. No telemetry.
+
+That's KAShot. Lightweight. One workflow. Everywhere.
+
+— [Prateek Singh](https://theaivibe.org/about)
+
+## Why KAShot
+
 KAShot sits in your tray until you press the hotkey. Drag over what you want, mark it up in place, and save, copy, pin or record it.
 
 - **Light.** One native Rust program of 4 to 10 MB. No Electron, no Wine, no bundled browser. The downloads are larger because they include ffmpeg for recording and conversion.
 - **The same everywhere.** Same overlay, same shortcuts and same JSON settings on all three systems.
 - **Private.** No accounts, no telemetry, no upsell. Free and open source.
+
+## Video: record, draw, convert
+
+**Record a region.** Pick *Record region* in the tray menu, drag over the part you want and press record. The STOP control stays out of your video.
+
+<img src="docs/assets/screenshots/record-region.gif" width="860" alt="Dragging a region around a live chart, pressing record, and stopping the recording with the floating STOP control" />
+
+**Draw on a recording.** Pick *Annotate last recording*, drag the timeline to the right moment and draw. Choose how long each mark stays on screen: 3, 5 or 10 seconds, or until the end.
+
+<img src="docs/assets/screenshots/annotate-recording.gif" width="860" alt="Moving along the timeline of a recording, drawing a box and a label at one moment for three seconds, then saving" />
+
+**Convert it.** Turn a recording into MOV, WEBM, MKV or a GIF.
+
+<img src="docs/assets/screenshots/convert-video.gif" width="600" alt="Choosing GIF in the Convert video window and converting a recording" />
 
 ## Download
 
@@ -244,20 +274,6 @@ icons/                            icon pack for every platform
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how it fits together and [PLAN.md](PLAN.md) for the roadmap.
 
 </details>
-
-## The story
-
-Three machines. Three different screenshot tools. Three different sets of habits.
-
-On **Windows**, Snipping Tool is fine but its annotation story is "scribble in MS Paint." Greenshot feels frozen in 2014. ShareX has a thousand options I'd never use. On **Linux**, every native option — Flameshot, Shutter, ksnip, GNOME Screenshot — is either heavyweight, opinionated, or missing the basics. On **macOS**, the built-in capture is genuinely good, but nothing else matches it on the other two operating systems I use every day.
-
-I wanted **one** screenshot tool. Same hotkey, same overlay, same shortcuts, same JSON settings — on every machine I touch.
-
-So I started building. The first cut was a Windows-only C# / WinForms app. Once the workflow felt right I ported it to **Rust** so Linux and macOS could have the same thing natively. No Electron. No Wine. No bundled browser. No accounts. No telemetry.
-
-That's KAShot. Lightweight. One workflow. Everywhere.
-
-— [Prateek Singh](https://theaivibe.org/about)
 
 ## Contributing
 
