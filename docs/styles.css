@@ -139,13 +139,11 @@ body.booted .boot { opacity: 0; visibility: hidden; }
 
 /* perspective grid receding to a vanishing horizon */
 .grid-floor {
-  --gridY: 0px;
   top: 50vh; bottom: -50vh;
   background-image:
     linear-gradient(transparent, rgba(0,255,149,0.06) 60%, rgba(0,255,149,0.18) 100%),
     repeating-linear-gradient(90deg, transparent 0 70px, rgba(0,255,149,0.30) 70px 71px),
     repeating-linear-gradient(0deg,  transparent 0 70px, rgba(0,255,149,0.30) 70px 71px);
-  background-position: 0 var(--gridY), 0 var(--gridY), 0 var(--gridY);
   transform: perspective(360px) rotateX(62deg);
   transform-origin: top center;
   mask-image: linear-gradient(to bottom, black, transparent 95%);
@@ -504,8 +502,28 @@ body.booted .boot { opacity: 0; visibility: hidden; }
 }
 .reveal.in { opacity: 1; transform: translateY(0); }
 
+/* Blocks the travelling selection frames open from the top-left corner, the
+   way a region is dragged out. The clip lives in the animation only: a
+   clipped-away element never counts as "in view", so it can't be the resting
+   state. The negative inset keeps their glow. */
+.stat.reveal, .section-head.reveal, .module.reveal, .dl-card.reveal {
+  transform: none;
+  transition: opacity .3s ease, background .3s ease;
+  will-change: auto;
+}
+.stat.reveal.in, .section-head.reveal.in, .module.reveal.in, .dl-card.reveal.in {
+  animation: dragOpen .75s cubic-bezier(.3,.7,.2,1);
+}
+@keyframes dragOpen {
+  from { clip-path: inset(-40px 100% 100% -40px); }
+  to   { clip-path: inset(-40px); }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .reveal { opacity: 1; transform: none; transition: none; }
+  .reveal, .stat.reveal, .section-head.reveal, .module.reveal, .dl-card.reveal {
+    opacity: 1; transform: none; transition: none; animation: none;
+  }
+  .stat.reveal.in, .section-head.reveal.in, .module.reveal.in, .dl-card.reveal.in { animation: none; }
   .grid-floor { animation: none; }
   .marquee-track { animation: none; }
   .dot-pulse { animation: none; }
@@ -1143,49 +1161,58 @@ h2 {
 }
 .showcase-canvas svg { width: 100%; height: 100%; }
 
-.showcase-sel {
-  transform-origin: center;
-  transition: opacity .5s ease, transform .5s ease;
-  /* Always-on slow border glow pulse so the frame has visible life on
-     step 1 before the user scrolls. The step-2/3/4 selectors below still
-     scale it up; this only animates the drop-shadow, not the geometry. */
-  animation: showcase-sel-pulse 2.8s ease-in-out infinite;
+/* Parts of the scroll-driven demo. motion.js sets position and opacity;
+   only the lit / pressed states live here. */
+.kd-bar { fill: #06100c; stroke: rgba(0,255,149,0.45); }
+.kd-tool rect, .kd-act rect { fill: transparent; transition: fill .15s ease; }
+.kd-tool path, .kd-act path {
+  fill: none; stroke: #a9d9c0; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round;
+  transition: stroke .15s ease;
 }
-@keyframes showcase-sel-pulse {
-  0%, 100% { filter: drop-shadow(0 0 6px  rgba(0,255,149,0.55)); }
-  50%      { filter: drop-shadow(0 0 14px rgba(0,255,149,0.95)); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .showcase-sel { animation: none; }
-}
-.showcase-anno { opacity: 0; transition: opacity .45s ease, transform .45s ease; transform: translateY(8px); }
-.showcase-shell[data-step="2"] .showcase-sel,
-.showcase-shell[data-step="3"] .showcase-sel,
-.showcase-shell[data-step="4"] .showcase-sel { transform: scale(1); }
-.showcase-shell[data-step="1"] .showcase-sel { transform: scale(0.95); opacity: 0.5; }
+.kd-tool.is-on rect, .kd-act.is-on rect { fill: var(--laser); }
+.kd-tool.is-on path, .kd-act.is-on path { stroke: #00150c; }
+.kd-num circle { fill: #000; stroke: var(--cyan); stroke-width: 2.5; }
+.kd-num text { fill: var(--cyan); font: 700 14px var(--font-mono); text-anchor: middle; }
+.kd-key rect { fill: #06100c; stroke: var(--laser); stroke-width: 2; }
+.kd-key text { fill: var(--laser); }
+.kd-key.is-down rect { fill: var(--laser); }
+.kd-key.is-down text { fill: #00150c; }
 
-.showcase-shell[data-step="3"] .an-1,
-.showcase-shell[data-step="3"] .an-2,
-.showcase-shell[data-step="4"] .an-1,
-.showcase-shell[data-step="4"] .an-2,
-.showcase-shell[data-step="4"] .an-3,
-.showcase-shell[data-step="4"] .an-4 { opacity: 1; transform: translateY(0); }
-
-/* Animated cursor that walks through the drag-and-annotate flow as the
-   user scrolls each step. The transform target changes per data-step so
-   the cursor "drags" the selection corner, then darts to a tool, then to
-   the save panel. Smooth-but-snappy easing reads as a guided demo
-   rather than fancy motion design. */
-.showcase-cursor {
-  transform: translate(180px, 120px);
-  transform-origin: 0 0;
-  transition: transform .9s cubic-bezier(.4, .0, .2, 1), opacity .3s ease;
+/* The selection that travels down the page (built in motion.js). */
+.snapbox {
+  position: absolute; top: 0; left: 0;
+  z-index: 3;
+  border: 1px solid var(--laser);
+  box-shadow: 0 0 18px rgba(0,255,149,0.22);
+  pointer-events: none;
   opacity: 0;
+  transition: opacity .3s ease;
 }
-.showcase-shell[data-step="1"] .showcase-cursor { transform: translate(180px, 120px); opacity: 1; }  /* pre-drag */
-.showcase-shell[data-step="2"] .showcase-cursor { transform: translate(620px, 380px); opacity: 1; }  /* finished drag → bottom-right */
-.showcase-shell[data-step="3"] .showcase-cursor { transform: translate(300px, 170px); opacity: 1; }  /* clicked rectangle annotation tool */
-.showcase-shell[data-step="4"] .showcase-cursor { transform: translate(715px, 470px); opacity: 1; }  /* heading to Save in action panel */
+.snapbox.is-on { opacity: 1; }
+.snapbox-size {
+  position: absolute; left: -1px; bottom: calc(100% + 6px);
+  padding: 2px 8px;
+  font: 600 11px/1.5 var(--font-mono);
+  white-space: nowrap;
+  color: var(--laser);
+  background: #000;
+  border: 1px solid var(--laser);
+}
+.snapbox i {
+  position: absolute;
+  width: 7px; height: 7px;
+  margin: -4px;
+  background: var(--laser);
+}
+.snapbox i:nth-of-type(1) { left: 0;    top: 0; }
+.snapbox i:nth-of-type(2) { left: 50%;  top: 0; }
+.snapbox i:nth-of-type(3) { left: 100%; top: 0; }
+.snapbox i:nth-of-type(4) { left: 0;    top: 50%; }
+.snapbox i:nth-of-type(5) { left: 100%; top: 50%; }
+.snapbox i:nth-of-type(6) { left: 0;    top: 100%; }
+.snapbox i:nth-of-type(7) { left: 50%;  top: 100%; }
+.snapbox i:nth-of-type(8) { left: 100%; top: 100%; }
 
 /* Caption strip — all four `<text>` captions sit stacked at the same SVG
    (x, y). Visibility hides three and shows the one matching the active
@@ -1196,9 +1223,6 @@ h2 {
 .showcase-shell[data-step="3"] .cap-3,
 .showcase-shell[data-step="4"] .cap-4 { visibility: visible; }
 
-@media (prefers-reduced-motion: reduce) {
-  .showcase-cursor { transition: none; }
-}
 
 .showcase-side h2.showcase-h2 {
   margin: 12px 0 8px;
@@ -1298,15 +1322,16 @@ h2 {
 
 @media (max-width: 880px) {
   .showcase { padding: 60px 0 64px; }
-  .showcase-shell {
-    grid-template-columns: 1fr;
-    row-gap: 36px;
-  }
+  /* The demo stays pinned under the header while the steps pass below it. */
+  .showcase-shell { display: block; }
   .showcase-screen-col {
-    position: static;
-    top: auto;
+    top: 68px;
+    z-index: 2;
+    margin: 0 -12px 36px;
+    padding: 10px 12px;
+    background: var(--void);
   }
-  .showcase-steps { gap: 18px; padding-bottom: 0; }
+  .showcase-steps { gap: 44vh; padding-bottom: 20vh; }
   .showcase-step { opacity: 1; transform: none; }
   .showcase-sub { margin-bottom: 24px; }
 }
