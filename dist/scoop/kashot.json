@@ -4,7 +4,7 @@
   "homepage":    "https://kashot.org/",
   "license":     "Apache-2.0",
   "url":         "https://github.com/singhpratech/kashot/releases/download/v0.8.0/kashot-windows-x86_64.zip",
-  "hash":        "REPLACE_WITH_ACTUAL_SHA256_AT_RELEASE_TIME",
+  "hash":        "f212b88596e760d7183d2b2e484fe47b24760a147063e34fd4378d5e8ca5cbb8",
   "bin":         "kashot.exe",
   "shortcuts": [
     [ "kashot.exe", "Kashot" ]

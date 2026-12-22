@@ -16,7 +16,7 @@ InstallerLocale: en-US
 Installers:
   - Architecture: x64
     InstallerUrl:    https://github.com/singhpratech/kashot/releases/download/v0.8.0/Kashot.msi
-    InstallerSha256: REPLACE_WITH_ACTUAL_SHA256_AT_RELEASE_TIME
+    InstallerSha256: B4C305B1165B5C6518F6D556F7E63C84D31E735E6874023FD4958A5448742664
     # ProductCode is intentionally omitted: WiX regenerates it every build
     # (Product/@Id='*' in kashot-rs/wix/main.wxs), winget reads it from the MSI
     # at install time, and the stable UpgradeCode ({4D6C8E2A-...}) drives

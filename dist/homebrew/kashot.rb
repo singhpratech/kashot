@@ -10,8 +10,8 @@ cask "kashot" do
   arch arm: "arm64", intel: "x64"
 
   version "0.8.0"
-  sha256  arm:   "REPLACE_WITH_ACTUAL_SHA256_AT_RELEASE_TIME",
-          intel: "REPLACE_WITH_ACTUAL_SHA256_AT_RELEASE_TIME"
+  sha256  arm:   "5d9fc6bb603cacdc2577cae13031b7812b544df6cf56b20652c32d8a65feccfd",
+          intel: "dbedecd413e04c26c95691b9de7fae2d281b6f7e4909cdff705137073d339676"
 
   url       "https://github.com/singhpratech/kashot/releases/download/v#{version}/Kashot-macos-#{arch}.dmg",
             verified: "github.com/singhpratech/kashot/"
