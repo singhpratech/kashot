@@ -35,7 +35,7 @@ modules:
     sources:
       - type: archive
         url:    https://github.com/singhpratech/kashot/releases/download/v0.8.1/kashot-linux-x86_64.tar.gz
-        sha256: REPLACE_AFTER_v0.8.1_RELEASE_PUBLISHES
+        sha256: 1f8d9844bd000ea4b55ef454cad913953d6b7af81b9d548900ffa04bb657e8c5
         strip-components: 1
       - type: file
         path: org.kashot.Kashot.desktop
