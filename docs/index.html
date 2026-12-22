@@ -498,52 +498,90 @@
               <span class="frame-bar-dots"><i></i><i></i><i></i></span>
             </div>
             <div class="showcase-canvas">
-              <!-- minimal mock with selection that grows on scroll -->
-              <svg viewBox="0 0 800 500" preserveAspectRatio="xMidYMid slice">
-                <rect width="800" height="500" fill="#040806"/>
-                <g stroke="rgba(0,255,149,0.18)" stroke-width="1" fill="none">
-                  <path d="M0 100 L800 100"/>
-                  <path d="M0 200 L800 200"/>
-                  <path d="M0 300 L800 300"/>
-                  <path d="M0 400 L800 400"/>
-                  <path d="M100 0 L100 500"/>
-                  <path d="M250 0 L250 500"/>
-                  <path d="M400 0 L400 500"/>
-                  <path d="M550 0 L550 500"/>
-                  <path d="M700 0 L700 500"/>
-                </g>
-                <rect class="showcase-sel" x="180" y="120" width="440" height="260"
-                      fill="rgba(0,255,149,0.05)" stroke="#00ff95" stroke-width="2"
-                      style="filter: drop-shadow(0 0 8px #00ff95)"/>
+              <!-- Scroll-driven demo. motion.js moves every part of it from the scroll
+                   position; the "kd-" classes are its handles. -->
+              <svg viewBox="0 0 800 500" preserveAspectRatio="xMidYMid slice" role="img" aria-label="KAShot selecting part of a window, marking it up and pinning the result">
+                <defs>
+                  <clipPath id="kd-lens"><circle r="46"/></clipPath>
+                  <clipPath id="kd-cut"><rect x="150" y="100" width="460" height="280"/></clipPath>
+                  <clipPath id="kd-mosaic" class="kd-mosaic-clip"><rect x="246" y="336" width="0" height="20"/></clipPath>
+                </defs>
 
-                <g class="showcase-anno an-1">
-                  <rect x="220" y="150" width="160" height="40" fill="none" stroke="#ffe600" stroke-width="3" style="filter: drop-shadow(0 0 4px #ffe600)"/>
-                </g>
-                <g class="showcase-anno an-2">
-                  <line x1="430" y1="200" x2="540" y2="290" stroke="#ffe600" stroke-width="3" stroke-linecap="round" style="filter: drop-shadow(0 0 4px #ffe600)"/>
-                  <polygon points="540,290 528,282 528,300" fill="#ffe600"/>
-                </g>
-                <g class="showcase-anno an-3">
-                  <circle cx="280" cy="320" r="16" fill="#000" stroke="#00e6c0" stroke-width="2.5" style="filter: drop-shadow(0 0 4px #00e6c0)"/>
-                  <text x="280" y="326" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700" fill="#00e6c0">1</text>
-                </g>
-                <g class="showcase-anno an-4">
-                  <circle cx="335" cy="320" r="16" fill="#000" stroke="#00e6c0" stroke-width="2.5" style="filter: drop-shadow(0 0 4px #00e6c0)"/>
-                  <text x="335" y="326" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700" fill="#00e6c0">2</text>
+                <g id="kd-scene" font-family="JetBrains Mono, monospace" font-size="12">
+                  <rect width="800" height="500" fill="#071410"/>
+                  <g stroke="rgba(0,255,149,0.10)" fill="none">
+                    <path d="M0 100H800M0 200H800M0 300H800M0 400H800M100 0V500M250 0V500M400 0V500M550 0V500M700 0V500"/>
+                  </g>
+                  <rect x="90" y="46" width="620" height="376" rx="6" fill="#0e2119" stroke="#2c6449"/>
+                  <path d="M90 78H710" stroke="#2c6449"/>
+                  <circle cx="108" cy="62" r="4" fill="#ff6b5e"/><circle cx="124" cy="62" r="4" fill="#ffc93d"/><circle cx="140" cy="62" r="4" fill="#38d07f"/>
+                  <text x="172" y="130" font-family="Space Grotesk, sans-serif" font-size="18" font-weight="700" fill="#e9fff3">Response time</text>
+                  <path d="M172 262.5H502" stroke="#2c6449"/>
+                  <rect x="172" y="228" width="20" height="34" fill="#1d8f5f"/><rect x="200" y="222" width="20" height="40" fill="#1d8f5f"/><rect x="228" y="226" width="20" height="36" fill="#1d8f5f"/><rect x="256" y="216" width="20" height="46" fill="#1d8f5f"/><rect x="284" y="224" width="20" height="38" fill="#1d8f5f"/><rect x="312" y="210" width="20" height="52" fill="#1d8f5f"/><rect x="340" y="214" width="20" height="48" fill="#1d8f5f"/><rect x="368" y="152" width="20" height="110" fill="#ff8a3d"/><rect x="396" y="198" width="20" height="64" fill="#1d8f5f"/><rect x="424" y="218" width="20" height="44" fill="#1d8f5f"/><rect x="452" y="222" width="20" height="40" fill="#1d8f5f"/><rect x="480" y="226" width="20" height="36" fill="#1d8f5f"/>
+                  <text x="172" y="297" fill="#a9d9c0">/checkout</text><text x="246" y="297" fill="#d8ffe8">842 ms, was 61 ms</text>
+                  <text x="172" y="323" fill="#a9d9c0">/search</text><text x="246" y="323" fill="#d8ffe8">58 ms</text>
+                  <text x="172" y="350" fill="#a9d9c0">on call</text><text x="246" y="350" fill="#d8ffe8">sam@example.com</text>
                 </g>
 
-                <!-- Animated cursor that walks through the drag-and-annotate
-                     flow, driven by the showcase-shell[data-step] CSS in
-                     styles.css. Position transitions feel hand-driven (no
-                     ease-in-out on the long traverse, faint glow trailing). -->
-                <g class="showcase-cursor" aria-hidden="true">
-                  <!-- Crosshair: ring + cardinal ticks + center dot. -->
-                  <circle r="14" fill="none" stroke="#00ff95" stroke-width="2" style="filter: drop-shadow(0 0 6px #00ff95)"/>
-                  <line x1="-22" y1="0" x2="-8" y2="0" stroke="#00ff95" stroke-width="2"/>
-                  <line x1="22"  y1="0" x2="8"  y2="0" stroke="#00ff95" stroke-width="2"/>
-                  <line x1="0" y1="-22" x2="0" y2="-8" stroke="#00ff95" stroke-width="2"/>
-                  <line x1="0" y1="22"  x2="0" y2="8"  stroke="#00ff95" stroke-width="2"/>
-                  <circle r="2.5" fill="#00ff95"/>
+                <path class="kd-dim" fill="rgba(0,3,2,0.68)" fill-rule="evenodd" d="M0 0H800V500H0Z" opacity="0"/>
+
+                <g class="kd-crop">
+                  <g clip-path="url(#kd-cut)">
+                    <use class="kd-copy" href="#kd-scene" style="opacity:0"/>
+                    <rect class="kd-rect" x="164" y="279" width="0" height="0" fill="none" stroke="#ffe600" stroke-width="3"/>
+                    <path class="kd-arrow" d="M524 148L400 158" pathLength="1" fill="none" stroke="#ffe600" stroke-width="3" stroke-linecap="round" stroke-dasharray="1" stroke-dashoffset="1" style="opacity:0"/>
+                    <path class="kd-head" d="M394 158.5L409 150L410.5 164.5Z" fill="#ffe600" style="opacity:0"/>
+                    <g clip-path="url(#kd-mosaic)"><rect x="246" y="336" width="10" height="10" fill="#2f6b50"/><rect x="256" y="336" width="10" height="10" fill="#5c9c7e"/><rect x="266" y="336" width="10" height="10" fill="#143025"/><rect x="276" y="336" width="10" height="10" fill="#1f4a38"/><rect x="286" y="336" width="10" height="10" fill="#1f4a38"/><rect x="296" y="336" width="10" height="10" fill="#2f6b50"/><rect x="306" y="336" width="10" height="10" fill="#143025"/><rect x="316" y="336" width="10" height="10" fill="#143025"/><rect x="326" y="336" width="10" height="10" fill="#143025"/><rect x="336" y="336" width="10" height="10" fill="#1f4a38"/><rect x="346" y="336" width="10" height="10" fill="#86bfa3"/><rect x="356" y="336" width="10" height="10" fill="#5c9c7e"/><rect x="366" y="336" width="10" height="10" fill="#143025"/><rect x="376" y="336" width="10" height="10" fill="#2f6b50"/><rect x="386" y="336" width="10" height="10" fill="#86bfa3"/><rect x="246" y="346" width="10" height="10" fill="#86bfa3"/><rect x="256" y="346" width="10" height="10" fill="#5c9c7e"/><rect x="266" y="346" width="10" height="10" fill="#5c9c7e"/><rect x="276" y="346" width="10" height="10" fill="#2f6b50"/><rect x="286" y="346" width="10" height="10" fill="#143025"/><rect x="296" y="346" width="10" height="10" fill="#5c9c7e"/><rect x="306" y="346" width="10" height="10" fill="#2f6b50"/><rect x="316" y="346" width="10" height="10" fill="#143025"/><rect x="326" y="346" width="10" height="10" fill="#5c9c7e"/><rect x="336" y="346" width="10" height="10" fill="#5c9c7e"/><rect x="346" y="346" width="10" height="10" fill="#2f6b50"/><rect x="356" y="346" width="10" height="10" fill="#2f6b50"/><rect x="366" y="346" width="10" height="10" fill="#5c9c7e"/><rect x="376" y="346" width="10" height="10" fill="#5c9c7e"/><rect x="386" y="346" width="10" height="10" fill="#5c9c7e"/></g>
+                    <g class="kd-num kd-s1" transform="scale(0)"><circle r="14"/><text y="5">1</text></g>
+                    <g class="kd-num kd-s2" transform="scale(0)"><circle r="14"/><text y="5">2</text></g>
+                    <rect class="kd-flash" x="150" y="100" width="460" height="280" fill="#eafff4" style="opacity:0"/>
+                  </g>
+                  <rect class="kd-edge" x="150" y="100" width="460" height="280" fill="none" stroke="#00ff95" stroke-width="2.5" style="opacity:0"/>
+                </g>
+
+                <g class="kd-guides" stroke="#00ff95" stroke-dasharray="4 5" style="opacity:0">
+                  <path class="kd-gx" d="M0 0H800"/><path class="kd-gy" d="M0 0V500"/>
+                </g>
+
+                <g class="kd-sel" style="opacity:0">
+                  <rect class="kd-border" x="150" y="100" width="0" height="0" fill="none" stroke="#00ff95" stroke-width="2"/>
+                  <g fill="#00ff95" stroke="#000" stroke-width="0.5"><rect class="kd-handle" data-u="0" data-v="0" width="8" height="8"/><rect class="kd-handle" data-u="0" data-v="0.5" width="8" height="8"/><rect class="kd-handle" data-u="0" data-v="1" width="8" height="8"/><rect class="kd-handle" data-u="0.5" data-v="0" width="8" height="8"/><rect class="kd-handle" data-u="0.5" data-v="1" width="8" height="8"/><rect class="kd-handle" data-u="1" data-v="0" width="8" height="8"/><rect class="kd-handle" data-u="1" data-v="0.5" width="8" height="8"/><rect class="kd-handle" data-u="1" data-v="1" width="8" height="8"/></g>
+                  <g class="kd-size"><rect x="150" y="70" width="88" height="22" fill="#000" stroke="#00ff95"/><text x="194" y="85" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="#00ff95">0 × 0</text></g>
+                </g>
+
+                <g class="kd-tools" style="opacity:0">
+                  <rect class="kd-bar" x="621" y="103" width="38" height="140" rx="6"/>
+                  <g class="kd-tool" transform="translate(625 107)"><rect width="30" height="30" rx="4"/><path transform="translate(3 3)" d="M6.5 5.5 L17.5 5.5 C18.3 5.5 19 6.2 19 7 L19 17 C19 17.8 18.3 18.5 17.5 18.5 L6.5 18.5 C5.7 18.5 5 17.8 5 17 L5 7 C5 6.2 5.7 5.5 6.5 5.5 Z"/></g>
+                  <g class="kd-tool" transform="translate(625 141)"><rect width="30" height="30" rx="4"/><path transform="translate(3 3)" d="M5.5 18.5 L18.5 5.5 M10.5 5.5 L18.5 5.5 L18.5 13.5"/></g>
+                  <g class="kd-tool" transform="translate(625 175)"><rect width="30" height="30" rx="4"/><path transform="translate(3 3)" d="M10.4 9.9 L12.5 8.4 L12.5 15.6 M19.5 12 C19.5 16.1 16.1 19.5 12 19.5 C7.9 19.5 4.5 16.1 4.5 12 C4.5 7.9 7.9 4.5 12 4.5 C16.1 4.5 19.5 7.9 19.5 12 Z"/></g>
+                  <g class="kd-tool" transform="translate(625 209)"><rect width="30" height="30" rx="4"/><path transform="translate(3 3)" d="M5 5 L9 5 L9 9 L5 9 Z M15 5 L19 5 L19 9 L15 9 Z M10 10 L14 10 L14 14 L10 14 Z M5 15 L9 15 L9 19 L5 19 Z M15 15 L19 15 L19 19 L15 19 Z"/></g>
+                </g>
+                <g class="kd-acts" style="opacity:0">
+                  <rect class="kd-bar" x="505" y="386" width="106" height="38" rx="6"/>
+                  <g class="kd-act" transform="translate(509 390)"><rect width="30" height="30" rx="4"/><path transform="translate(3 3)" d="M6 4.5 L15.5 4.5 L19.5 8.5 L19.5 18 C19.5 18.8 18.8 19.5 18 19.5 L6 19.5 C5.2 19.5 4.5 18.8 4.5 18 L4.5 6 C4.5 5.2 5.2 4.5 6 4.5 Z M8.5 4.5 L8.5 8.5 L14 8.5 L14 4.5 M8 19.5 L8 13.5 L16 13.5 L16 19.5"/></g>
+                  <g class="kd-act" transform="translate(543 390)"><rect width="30" height="30" rx="4"/><path transform="translate(3 3)" d="M10.5 9 L18 9 C18.8 9 19.5 9.7 19.5 10.5 L19.5 18 C19.5 18.8 18.8 19.5 18 19.5 L10.5 19.5 C9.7 19.5 9 18.8 9 18 L9 10.5 C9 9.7 9.7 9 10.5 9 Z M5.8 15 C5.1 15 4.5 14.4 4.5 13.6 L4.5 6 C4.5 5.2 5.2 4.5 6 4.5 L13.6 4.5 C14.4 4.5 15 5.1 15 5.8"/></g>
+                  <g class="kd-act" transform="translate(577 390)"><rect width="30" height="30" rx="4"/><path transform="translate(3 3)" d="M8.5 4.5 L15.5 4.5 M10 4.5 L10 10 L7 13.5 L17 13.5 L14 10 L14 4.5 M12 13.5 L12 20"/></g>
+                </g>
+
+                <g class="kd-loupe" style="opacity:0">
+                  <circle r="46" fill="#071410"/>
+                  <g clip-path="url(#kd-lens)">
+                    <g class="kd-zoom"><use href="#kd-scene"/></g>
+                    <g stroke="rgba(0,0,0,0.35)" stroke-width="1"><path d="M-38.5 -46V46M-46 -38.5H46"/><path d="M-31.5 -46V46M-46 -31.5H46"/><path d="M-24.5 -46V46M-46 -24.5H46"/><path d="M-17.5 -46V46M-46 -17.5H46"/><path d="M-10.5 -46V46M-46 -10.5H46"/><path d="M-3.5 -46V46M-46 -3.5H46"/><path d="M3.5 -46V46M-46 3.5H46"/><path d="M10.5 -46V46M-46 10.5H46"/><path d="M17.5 -46V46M-46 17.5H46"/><path d="M24.5 -46V46M-46 24.5H46"/><path d="M31.5 -46V46M-46 31.5H46"/><path d="M38.5 -46V46M-46 38.5H46"/></g>
+                    <rect x="-3.5" y="-3.5" width="7" height="7" fill="none" stroke="#ffe600" stroke-width="1.5"/>
+                  </g>
+                  <circle r="46" fill="none" stroke="#00ff95" stroke-width="2"/>
+                  <rect x="-36" y="36" width="72" height="19" fill="#000" stroke="#00ff95"/>
+                  <text class="kd-pos" y="49.5" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="#00ff95">0, 0</text>
+                </g>
+
+                <g class="kd-key" transform="translate(590 340)" style="opacity:0">
+                  <rect x="-74" y="-30" width="148" height="60" rx="8"/>
+                  <text y="6" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="16" font-weight="700">PrintScreen</text>
+                </g>
+
+                <g class="kd-cursor" transform="translate(420 420)" fill="none" stroke="#00ff95" stroke-width="2">
+                  <circle r="11"/><path d="M-19 0H-6M19 0H6M0 -19V-6M0 19V6"/><circle r="2" fill="#00ff95" stroke="none"/>
                 </g>
 
                 <!-- Caption strip — one short instruction per step, all
@@ -922,5 +960,6 @@ brew install --cask kashot</code></pre>
 </footer>
 
 <script src="app.js" defer></script>
+<script src="motion.js" defer></script>
 </body>
 </html>

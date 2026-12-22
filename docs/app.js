@@ -2,15 +2,15 @@
  *
  *  - boot screen fade
  *  - cursor-tracked spotlight
- *  - parallax grid-floor offset (scroll)
  *  - scroll-scrubbed scale on the hero screenshot frame
- *  - sticky scrollytelling step-tracker for #showcase
  *  - reveal-on-scroll (IntersectionObserver, fire-once)
  *  - counter tick-up on first reveal
  *  - smooth in-page anchors
  *  - GitHub release fetch → updates download URL + version label
  *
- * No frameworks. One closure. One requestAnimationFrame loop.
+ * Scroll motion (showcase, travelling selection, grid floor) is in motion.js.
+ *
+ * No frameworks. One closure.
  */
 
 (function () {
@@ -79,14 +79,8 @@
   }
 
   // ── Scroll-driven layer (rAF-throttled) ───────────────────────────────
-  const gridFloor    = document.querySelector('.grid-floor');
   const scrubScale   = document.querySelector('[data-scrub-scale]');
   const scrubFade    = document.querySelector('[data-scrub-fade]');
-  // `.showcase-shell` is the grid container; data-step now lives there
-  // (previously on `.showcase-stage` which was the all-sticky parent we
-  // removed when splitting the layout so only the left frame stays pinned).
-  const showcaseStg  = document.querySelector('.showcase-shell');
-  const showcaseSteps= Array.from(document.querySelectorAll('.showcase-step'));
 
   let pending = false;
 
@@ -96,19 +90,14 @@
     requestAnimationFrame(() => {
       const y = window.scrollY || window.pageYOffset || 0;
 
-      // 1. parallax grid floor (slow drift independent of CSS animation)
-      if (gridFloor && !reduceMotion) {
-        gridFloor.style.setProperty('--gridY', (y * 0.15) + 'px');
-      }
-
-      // 2. hero subtitle / CTAs fade as the hero leaves the viewport
+      // 1. hero subtitle / CTAs fade as the hero leaves the viewport
       if (scrubFade) {
         const h = scrubFade.offsetHeight || 1;
         const p = Math.min(1, Math.max(0, y / (h * 0.9)));
         scrubFade.style.setProperty('opacity', String(1 - p * 0.85));
       }
 
-      // 3. screenshot scrubbed scale — grows as you scroll into it
+      // 2. screenshot scrubbed scale — grows as you scroll into it
       if (scrubScale) {
         const r = scrubScale.getBoundingClientRect();
         const vh = window.innerHeight;
@@ -122,47 +111,6 @@
 
       pending = false;
     });
-  }
-
-  // ── Showcase step tracker ─────────────────────────────────────────────
-  // Pick whichever step's bounding rect is closest to the viewport vertical
-  // centre, and mirror that into both the step's `.active` class (drives the
-  // green left rule + brightening) and into `data-step` on the shell (drives
-  // the SVG selection/annotation reveals inside the sticky frame on the
-  // left). IntersectionObserver tells us *when* to recompute; the actual
-  // pick uses geometric distance so it works regardless of step heights.
-  if (showcaseStg && showcaseSteps.length) {
-    const pickActive = () => {
-      const mid = window.innerHeight / 2;
-      let bestIdx = 0, bestDist = Infinity;
-      showcaseSteps.forEach((el, i) => {
-        const r = el.getBoundingClientRect();
-        const c = r.top + r.height / 2;
-        const d = Math.abs(c - mid);
-        if (d < bestDist) { bestDist = d; bestIdx = i; }
-      });
-      const step = bestIdx + 1;
-      // No early-exit on data-step match — the HTML pre-sets `data-step="1"`
-      // for the initial paint, so an early-exit would skip the very first
-      // `.active` class application when the page lands on step 1.
-      showcaseStg.dataset.step = String(step);
-      showcaseSteps.forEach((el, i) => {
-        el.classList.toggle('active', i === bestIdx);
-      });
-    };
-    if ('IntersectionObserver' in window) {
-      // We don't actually use the IO entries — we just use IO as a
-      // cheap "viewport activity" signal so we recompute on scroll without
-      // adding another scroll listener.
-      const io = new IntersectionObserver(pickActive, {
-        rootMargin: '-30% 0px -30% 0px',
-        threshold: [0, 0.5, 1],
-      });
-      showcaseSteps.forEach(el => io.observe(el));
-    }
-    window.addEventListener('scroll', pickActive, { passive: true });
-    window.addEventListener('resize', pickActive, { passive: true });
-    pickActive();
   }
 
   window.addEventListener('scroll', onScroll, { passive: true });
