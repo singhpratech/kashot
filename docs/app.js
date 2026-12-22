@@ -27,6 +27,23 @@
     setTimeout(() => document.body.classList.add('booted'), 550);
   });
 
+  // ── Phone menu ────────────────────────────────────────────────────────
+  const navToggle = document.querySelector('.nav-toggle');
+  const navLinks  = document.getElementById('nav-links');
+  if (navToggle && navLinks) {
+    const setMenu = (open) => {
+      navLinks.classList.toggle('is-open', open);
+      navToggle.setAttribute('aria-expanded', String(open));
+    };
+    const isOpen = () => navLinks.classList.contains('is-open');
+    navToggle.addEventListener('click', () => setMenu(!isOpen()));
+    navLinks.addEventListener('click', (e) => { if (e.target.closest('a')) setMenu(false); });
+    document.addEventListener('click', (e) => { if (isOpen() && !e.target.closest('.nav')) setMenu(false); });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && isOpen()) { setMenu(false); navToggle.focus(); }
+    });
+  }
+
   // ── Smooth scroll for in-page anchors ─────────────────────────────────
   document.querySelectorAll('a[href^="#"]').forEach(a => {
     a.addEventListener('click', (e) => {

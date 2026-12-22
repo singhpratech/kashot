@@ -355,8 +355,55 @@ body.booted .boot { opacity: 0; visibility: hidden; }
 .nav-cta-bracket { color: var(--text-dim); transition: color .2s ease; }
 .nav-cta:hover .nav-cta-bracket { color: #000; }
 
+/* Menu button: phones and small tablets only. Opens .nav-links as a panel
+   under the header. */
+.nav-toggle {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px; height: 44px;
+  padding: 0;
+  color: var(--laser);
+  border: 1px solid var(--border-hot);
+  background: rgba(0,255,149,0.05);
+  cursor: pointer;
+}
+.nav-toggle span,
+.nav-toggle span::before,
+.nav-toggle span::after {
+  display: block;
+  width: 18px; height: 2px;
+  background: currentColor;
+  transition: transform .2s ease, background .2s ease;
+}
+.nav-toggle span { position: relative; }
+.nav-toggle span::before,
+.nav-toggle span::after { content: ""; position: absolute; left: 0; }
+.nav-toggle span::before { top: -6px; }
+.nav-toggle span::after  { top: 6px; }
+.nav-toggle[aria-expanded="true"] span { background: transparent; }
+.nav-toggle[aria-expanded="true"] span::before { transform: translateY(6px) rotate(45deg); }
+.nav-toggle[aria-expanded="true"] span::after  { transform: translateY(-6px) rotate(-45deg); }
+
 @media (max-width: 880px) {
-  .nav-links { display: none; }
+  .nav-toggle { display: inline-flex; }
+  .nav-cta { margin-left: auto; }
+  .nav-links {
+    display: none;
+    position: absolute;
+    top: 100%; left: 0; right: 0;
+    flex-direction: column;
+    gap: 0;
+    margin: 0;
+    padding: 6px var(--pad) 14px;
+    font-size: 14px;
+    background: rgba(0,0,0,0.96);
+    border-bottom: 1px solid var(--border-hot);
+  }
+  .nav-links.is-open { display: flex; }
+  .nav-links a { padding: 14px 0; border-bottom: 1px solid var(--border); }
+  .nav-links a:last-child { border-bottom: 0; }
   .topbar { font-size: 9.5px; gap: 12px; }
 }
 
@@ -1301,7 +1348,7 @@ h2 {
 
 .module-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   gap: 1px;
   background: var(--border);
   border: 1px solid var(--border);
@@ -1311,6 +1358,12 @@ h2 {
   background: var(--deep);
   padding: 32px 28px 36px;
   transition: background .3s ease, transform .3s ease;
+}
+/* Eight modules: three per row, and the last two share a full row. */
+@media (min-width: 900px) {
+  .module-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .module { grid-column: span 2; }
+  .module:nth-last-child(-n+2) { grid-column: span 3; }
 }
 .module:hover {
   background: var(--panel);
@@ -1759,4 +1812,18 @@ h2 {
   .platform:last-child { border-bottom: 0; }
   .nav { gap: 12px; }
   .brand-tag { display: none; }
+  .hero-status {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 2px 5px;
+    padding: 5px 10px;
+    font-size: 9px;
+    letter-spacing: 0.06em;
+  }
+  .hero-status .sep { margin: 0; }
+}
+@media (max-width: 400px) {
+  .brand { letter-spacing: 0.08em; }
+  .nav-cta { padding: 9px 10px; letter-spacing: 0.1em; }
+  .nav-cta-bracket { display: none; }
 }
