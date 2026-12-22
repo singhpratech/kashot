@@ -138,6 +138,8 @@ parts:
       # already declared). Without this the snap had NO ffmpeg at all and both
       # recording and the convert dialogs silently failed.
       - ffmpeg
+      # The update check runs curl.
+      - curl
     override-build: |
       craftctl default
       install -Dm0644 "$CRAFT_PROJECT_DIR/dist/aur/kashot.desktop" \
@@ -149,3 +151,17 @@ parts:
       # usr/bin — symlink it next to the binary so it's found without relying
       # on PATH inside the confined runtime.
       ln -sf usr/bin/ffmpeg "$CRAFT_PART_INSTALL/ffmpeg"
+      # Debian keeps BLAS and LAPACK in subdirectories that its alternatives
+      # system links to. Nothing runs that system in a snap, so ffmpeg could
+      # not load and no recording started. Add the links ourselves.
+      libs="$CRAFT_PART_INSTALL/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR"
+      mkdir -p "$libs"
+      ln -sf blas/libblas.so.3 "$libs/libblas.so.3"
+      ln -sf lapack/liblapack.so.3 "$libs/liblapack.so.3"
+    override-prime: |
+      craftctl default
+      # Fail the build rather than ship a snap that cannot record or update.
+      test -x usr/bin/ffmpeg
+      test -x usr/bin/curl
+      test -e "usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/libblas.so.3"
+      test -e "usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/liblapack.so.3"
