@@ -69,7 +69,7 @@
   <releases>
     <release version="0.8.1" date="2026-12-22">
       <description>
-        <p>Fixes the Linux x86_64 build of 0.8.0, which only started on systems with glibc 2.43. It now runs on glibc 2.39 and newer again, such as Ubuntu 24.04 and Linux Mint 22.</p>
+        <p>Fixes the Linux x86_64 build of 0.8.0, which only started on systems with glibc 2.43. It now runs on glibc 2.39 and newer again, such as Ubuntu 24.04 and Linux Mint 22. The Updates window no longer offers an older release as an update.</p>
       </description>
     </release>
     <release version="0.8.0" date="2026-12-21">

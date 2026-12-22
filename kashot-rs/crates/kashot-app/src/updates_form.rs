@@ -183,7 +183,7 @@ impl UpdatesView {
             if let Ok(res) = rx.try_recv() {
                 self.state = match res {
                     Ok(raw) => {
-                        let has_update = !same_version(&raw.tag_name, env!("CARGO_PKG_VERSION"));
+                        let has_update = is_newer(&raw.tag_name, env!("CARGO_PKG_VERSION"));
                         let date = parse_iso_date(&raw.published_at);
                         let notes = wrap_body(
                             &strip_markdown(&raw.body),
@@ -600,19 +600,21 @@ fn parse_iso_date(iso: &str) -> String {
     if iso.len() >= 10 { iso[..10].to_owned() } else { String::new() }
 }
 
-/// `tag_name` from GitHub may be "v0.1" or "0.1" or "v0.1.0"; the embedded
-/// CARGO_PKG_VERSION is always plain "0.1.0". Strip "v" prefixes and trailing
-/// ".0" tails before comparing so the obvious shapes match.
-fn same_version(tag: &str, pkg: &str) -> bool {
-    fn norm(s: &str) -> String {
-        let s = s.trim().trim_start_matches('v').trim_start_matches('V');
-        let mut parts: Vec<&str> = s.split('.').collect();
-        while parts.last().map(|p| *p == "0").unwrap_or(false) && parts.len() > 1 {
-            parts.pop();
+/// Whether the release tagged `tag` is newer than the running `pkg` version.
+/// Tags may be "v0.1", "0.1" or "v0.1.0", so missing parts count as zero.
+/// An older release can be the latest one after a bad release is pulled, and
+/// must not be offered as an update.
+fn is_newer(tag: &str, pkg: &str) -> bool {
+    fn parts(s: &str) -> [u64; 3] {
+        let mut out = [0; 3];
+        let s = s.trim().trim_start_matches(['v', 'V']);
+        for (slot, part) in out.iter_mut().zip(s.split('.')) {
+            let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+            *slot = digits.parse().unwrap_or(0);
         }
-        parts.join(".")
+        out
     }
-    norm(tag) == norm(pkg)
+    parts(tag) > parts(pkg)
 }
 
 /// Pick the right release asset for the current OS+arch. Substring-matches
@@ -872,6 +874,16 @@ mod tests {
                  it may have no glyph",
                 ch, ch as u32
             );
+        }
+    }
+
+    #[test]
+    fn only_a_higher_version_is_an_update() {
+        for (tag, pkg) in [("v0.8.1", "0.8.0"), ("v0.10.0", "0.9.9"), ("1.0", "0.9.0"), ("v0.8.1", "0.8")] {
+            assert!(is_newer(tag, pkg), "{tag} over {pkg}");
+        }
+        for (tag, pkg) in [("v0.7.0", "0.8.0"), ("v0.8.0", "0.8.0"), ("v0.8", "0.8.0"), ("v0.9.9", "0.10.0"), ("nightly", "0.8.0")] {
+            assert!(!is_newer(tag, pkg), "{tag} over {pkg}");
         }
     }
 
