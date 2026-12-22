@@ -82,14 +82,13 @@ fn locate_ffmpeg_source() -> Option<PathBuf> {
     None
 }
 
-/// Cargo invokes build scripts with `OUT_DIR` set to
-/// `<workspace>/target/<profile>/build/<pkg-name-hash>/out`. We ascend
-/// three levels (out → <pkg-name-hash> → build → <profile>) to reach
-/// the directory where the final binary lands.
+/// `OUT_DIR` sits somewhere below `target/<profile>/build/`. How far below
+/// depends on the cargo version (`<pkg-hash>/out` or `<pkg>/<hash>/out`), so
+/// find the `build` directory by name; the final binary lands beside it.
 fn find_target_profile_dir() -> Option<PathBuf> {
-    let out_dir = env::var("OUT_DIR").ok()?;
-    let p = Path::new(&out_dir);
-    let profile_dir = p.parent()?.parent()?.parent()?.to_path_buf();
+    let out_dir = PathBuf::from(env::var("OUT_DIR").ok()?);
+    let build_dir = out_dir.ancestors().find(|p| p.file_name().is_some_and(|n| n == "build"))?;
+    let profile_dir = build_dir.parent()?.to_path_buf();
     if profile_dir.is_dir() { Some(profile_dir) } else { None }
 }
 
