@@ -17,39 +17,23 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use softbuffer::{Context, Surface};
-use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId};
 
-use kashot_core::color::Rgba as KashotRgba;
 use kashot_core::install_channel::{InstallChannel, UpdateAction};
 
-use crate::bitmap_font;
+use crate::dialog::*;
 use crate::painter;
 
-const BG_TOP:        u32 = 0x0008_0c0a;
-const BG_BODY:       u32 = 0x000a_0e0c;
-const HEADER_RULE:   u32 = 0x0014_2a1f;
-const PANEL_BORDER:  u32 = 0x0014_2a1f;
-const PANEL_FILL:    u32 = 0x0006_0a08;
-const TEXT_BRIGHT:   u32 = 0x00e8_ffe8;
-const TEXT_MUTED:    u32 = 0x009c_b0a4;
-const SECTION_TINT:  u32 = 0x0066_ffb6;
-const LASER:         u32 = 0x0000_ff95;
-const LASER_DIM:     u32 = 0x0000_8050;
-const HOVER_FILL:    u32 = 0x0010_2018;
-const DANGER:        u32 = 0x00ff_7a6f;
-const SCROLLBAR_BG:  u32 = 0x000c_1612;
-const SCROLLBAR_FG:  u32 = 0x0000_8050;
 
 const WIN_W: u32 = 560;
 const WIN_H: u32 = 460;
 const PAD:   i32 = 22;
 const BTN_H: i32 = 30;
 const HEADER_H: i32 = 84;
-const LINE_H:   i32 = bitmap_font::GLYPH_H + 5;
+const LINE_H:   i32 = 17;
 const NOTES_TOP_OFFSET: i32 = 124;
 const NOTES_BOTTOM_GAP: i32 = 70;
 const SCROLLBAR_W: i32 = 6;
@@ -126,13 +110,13 @@ pub struct UpdatesView {
 
 impl UpdatesView {
     pub fn new(loop_target: &ActiveEventLoop) -> Result<Self> {
-        let (cx, cy) = centered_origin(loop_target, WIN_W, WIN_H);
+        let (size, origin) = placement(loop_target, WIN_W, WIN_H);
         let attrs = WindowAttributes::default()
             .with_title("KAShot — Updates")
             .with_decorations(true)
             .with_resizable(false)
-            .with_inner_size(PhysicalSize::new(WIN_W, WIN_H))
-            .with_position(PhysicalPosition::new(cx, cy))
+            .with_inner_size(size)
+            .with_position(origin)
             .with_window_icon(crate::brand_icon::shared());
 
         let window = loop_target
@@ -203,7 +187,7 @@ impl UpdatesView {
                         let date = parse_iso_date(&raw.published_at);
                         let notes = wrap_body(
                             &strip_markdown(&raw.body),
-                            self.notes_rect.2 - SCROLLBAR_W - 8,
+                            self.notes_rect.2 - SCROLLBAR_W - 20,
                         );
                         let asset_url = pick_asset_url(&raw.assets, self.channel);
                         // Resolve SHA-256 for whichever asset we picked
@@ -264,7 +248,7 @@ impl UpdatesView {
                 self.scroll_by(-dy);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = (position.x as i32, position.y as i32);
+                self.cursor = to_logical(&self.window, WIN_W, position);
                 let new_hover = self.hit_test(self.cursor.0, self.cursor.1);
                 self.window.set_cursor(if new_hover.is_some() { CursorIcon::Pointer } else { CursorIcon::Default });
                 if new_hover != self.hover {
@@ -405,14 +389,10 @@ impl UpdatesView {
         };
         let win_w = w.get() as usize;
         let win_h = h.get() as usize;
-        for y in 0..win_h {
-            let band = if (y as i32) < HEADER_H { BG_TOP } else { BG_BODY };
-            for x in 0..win_w { buf[y * win_w + x] = band; }
-        }
-        h_line(&mut buf, win_w, win_h, 0, win_w as i32, HEADER_H, HEADER_RULE);
         let _ = PANEL_BORDER;
 
-        let mut surf = BufferSurface { buf: &mut buf, w: win_w as i32, h: win_h as i32 };
+        let mut surf = Canvas::new(&mut buf, win_w, win_h, WIN_W);
+        surf.backdrop(HEADER_H);
 
         // Title strip.
         draw_text(&mut surf, PAD, 22, 2, "KASHOT // UPDATES",   argb_to_kashot(LASER));
@@ -504,7 +484,7 @@ fn draw_notes<S: painter::Surface>(
     let last_visible  = ((scroll + inner_h) / LINE_H + 1).min(lines.len() as i32);
     for i in first_visible..last_visible {
         let line_y = inner_y + (i * LINE_H) - scroll;
-        if line_y + bitmap_font::GLYPH_H < inner_y || line_y > inner_y + inner_h { continue; }
+        if line_y < inner_y || line_y + TEXT_H > inner_y + inner_h { continue; }
         let line = &lines[i as usize];
         if let Some(rest) = line.strip_prefix("# ") {
             draw_text(surf, inner_x, line_y, 1, rest, argb_to_kashot(SECTION_TINT));
@@ -735,9 +715,7 @@ fn strip_markdown(md: &str) -> String {
         if let Some(rest) = line.strip_prefix("### ") { line = format!("# {rest}"); }
         else if let Some(rest) = line.strip_prefix("## ") { line = format!("# {rest}"); }
         // "# " stays as-is so renderer can tint it.
-        // Bullet — the bitmap font (bitmap_font.rs) only ships glyphs for
-        // ASCII 0x20..=0x7E, so we stick to `>` here. A literal `•` would
-        // fall back to `?` in the renderer.
+        // Bullet, in the ASCII the rest of the notes are reduced to.
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
             let indent = line.len() - trimmed.len();
@@ -761,7 +739,7 @@ fn strip_inline(s: &str) -> String {
     // [text](url) -> "text (url)". Walk by byte indices on the &str (not over
     // raw bytes) so multi-byte UTF-8 characters survive — the previous
     // `bytes[i] as char` cast turned every UTF-8 continuation byte into its
-    // own char, and the bitmap font rendered each as `?`.
+    // own garbage char.
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
@@ -789,10 +767,12 @@ fn strip_inline(s: &str) -> String {
         out.push(ch);
         i += ch.len_utf8();
     }
-    // Final pass: any remaining non-ASCII (e.g. em-dashes, smart quotes from
-    // GitHub release bodies) gets replaced with ASCII fallbacks so the
-    // bitmap font (0x20..=0x7E only) doesn't render `?`.
+    // Final pass: plain ASCII for the punctuation release notes use, then drop
+    // whatever the bundled typeface can't draw (emoji, mostly) instead of
+    // showing an empty box for it.
+    let font = kashot_core::text::font();
     out
+        .replace('→', "->")
         .replace('—', "-")
         .replace('–', "-")
         .replace('•', ">")
@@ -801,6 +781,9 @@ fn strip_inline(s: &str) -> String {
         .replace('‘', "'")
         .replace('’', "'")
         .replace('…', "...")
+        .chars()
+        .filter(|c| font.lookup_glyph_index(*c) != 0)
+        .collect()
 }
 
 /// Strip every occurrence of `marker` in `s`, replacing with `replacement`.
@@ -808,8 +791,7 @@ fn replace_pair(s: &str, marker: &str, replacement: &str) -> String {
     s.replace(marker, replacement)
 }
 
-/// Word-wrap `text` to `max_px` using the bitmap-font's 5×7-per-glyph
-/// width. Each `\n` forces a hard break and is preserved as an empty
+/// Word-wrap `text` to `max_px` of body text. Each `\n` forces a hard break and is preserved as an empty
 /// entry so paragraphs stay separated in the rendered output.
 fn wrap_body(text: &str, max_px: i32) -> Vec<String> {
     let mut out = Vec::new();
@@ -834,7 +816,7 @@ fn wrap_body(text: &str, max_px: i32) -> Vec<String> {
             } else {
                 format!("{} {}", cur, w)
             };
-            let measured = bitmap_font::measure(&format!("{prefix}{probe}"), 1);
+            let measured = measure(&format!("{prefix}{probe}"), 1);
             if measured <= max_px || cur.is_empty() {
                 cur = probe;
             } else {
@@ -853,89 +835,24 @@ fn render_btn<S: painter::Surface>(surf: &mut S, b: &Btn, hovered: bool) {
     let (x, y, w, h) = b.rect;
     let is_primary = matches!(b.kind, BtnKind::Close | BtnKind::Download | BtnKind::CopyCommand);
     let border = if is_primary { LASER } else if hovered { LASER_DIM } else { PANEL_BORDER };
-    let fill   = if is_primary && hovered { 0x0000_2818 } else if hovered { HOVER_FILL } else { 0x0000_0000 };
-    if fill != 0 { fill_rect(surf, x, y, w, h, argb_to_kashot(fill)); }
+    let fill   = if is_primary && hovered { PRIMARY_HOVER } else if hovered { HOVER_FILL } else { Ink::NONE };
+    if fill != Ink::NONE { fill_rect(surf, x, y, w, h, argb_to_kashot(fill)); }
     stroke_rect_argb(surf, x, y, w, h, argb_to_kashot(border));
-    let tw = bitmap_font::measure(&b.label, 1);
+    let tw = measure(&b.label, 1);
     let tx = x + (w - tw) / 2;
-    let ty = y + (h - bitmap_font::GLYPH_H) / 2;
+    let ty = y + (h - TEXT_H) / 2;
     let color = if is_primary { LASER } else { TEXT_BRIGHT };
     draw_text(surf, tx, ty, 1, &b.label, argb_to_kashot(color));
 }
 
 // ── tiny rendering helpers (same shape as settings_form) ────────────────────
 
-struct BufferSurface<'a, 'b> {
-    buf: &'a mut softbuffer::Buffer<'b, Rc<Window>, Rc<Window>>,
-    w:   i32,
-    h:   i32,
-}
 
-impl<'a, 'b> painter::Surface for BufferSurface<'a, 'b> {
-    fn width(&self)  -> i32 { self.w }
-    fn height(&self) -> i32 { self.h }
-    fn read(&self, x: i32, y: i32) -> [u8; 4] {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h { return [0, 0, 0, 0xFF]; }
-        let p = self.buf[(y as usize) * (self.w as usize) + (x as usize)];
-        [((p >> 16) & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, (p & 0xFF) as u8, 0xFF]
-    }
-    fn write(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h { return; }
-        let dst = (y as usize) * (self.w as usize) + (x as usize);
-        self.buf[dst] = ((rgba[0] as u32) << 16) | ((rgba[1] as u32) << 8) | rgba[2] as u32;
-    }
-}
 
-fn argb_to_kashot(argb: u32) -> KashotRgba {
-    KashotRgba {
-        r: ((argb >> 16) & 0xFF) as u8,
-        g: ((argb >>  8) & 0xFF) as u8,
-        b: ( argb        & 0xFF) as u8,
-        a: 255,
-    }
-}
 
-fn centered_origin(loop_target: &winit::event_loop::ActiveEventLoop, w: u32, h: u32) -> (i32, i32) {
-    let primary = loop_target.primary_monitor()
-        .or_else(|| loop_target.available_monitors().next());
-    let (mon_x, mon_y, mon_w, mon_h) = match primary {
-        Some(m) => {
-            let pos  = m.position();
-            let size = m.size();
-            (pos.x as i32, pos.y as i32, size.width as i32, size.height as i32)
-        }
-        None => (0, 0, 1920, 1080),
-    };
-    let x = mon_x + (mon_w - w as i32) / 2;
-    let y = mon_y + (mon_h - h as i32) / 2;
-    (x.max(mon_x), y.max(mon_y))
-}
 
-fn h_line(
-    buf: &mut softbuffer::Buffer<'_, Rc<Window>, Rc<Window>>,
-    win_w: usize, win_h: usize,
-    x0: i32, x1: i32, y: i32, color: u32,
-) {
-    if y < 0 || y as usize >= win_h { return; }
-    let a = x0.max(0) as usize;
-    let b = (x1 - 1).min(win_w as i32 - 1).max(0) as usize;
-    for x in a..=b { buf[y as usize * win_w + x] = color; }
-}
 
-fn fill_rect<S: painter::Surface>(s: &mut S, x: i32, y: i32, w: i32, h: i32, color: KashotRgba) {
-    let rgba = [color.r, color.g, color.b, color.a];
-    for yy in y..y + h { for xx in x..x + w { s.write(xx, yy, rgba); } }
-}
 
-fn stroke_rect_argb<S: painter::Surface>(s: &mut S, x: i32, y: i32, w: i32, h: i32, color: KashotRgba) {
-    let rgba = [color.r, color.g, color.b, color.a];
-    for xx in x..x + w { s.write(xx, y, rgba); s.write(xx, y + h - 1, rgba); }
-    for yy in y..y + h { s.write(x, yy, rgba); s.write(x + w - 1, yy, rgba); }
-}
-
-fn draw_text<S: painter::Surface>(s: &mut S, x: i32, y: i32, scale: i32, text: &str, color: KashotRgba) {
-    painter::draw_text(s, x, y, scale, text, color);
-}
 
 // Quiet unused-imports warnings for items kept around for parity with the
 // other dialog modules.
@@ -945,19 +862,22 @@ fn _quiet() { let _ = Duration::from_secs(0); }
 mod tests {
     use super::*;
 
-    /// The bitmap font (bitmap_font.rs) only has glyphs for ASCII
-    /// 0x20..=0x7E; everything else renders as `?`. After strip_markdown
-    /// the rendered text must therefore be pure printable ASCII, or the
-    /// `???`-per-bullet bug (and friends) come back.
+    /// Release notes are reduced to plain printable ASCII, so an emoji or
+    /// symbol the bundled typeface lacks can't show up as a missing glyph.
     fn assert_renderable_ascii(s: &str) {
         for ch in s.chars() {
             assert!(
                 ch == '\n' || (' '..='~').contains(&ch),
                 "non-renderable char {:?} (U+{:04X}) survived strip_markdown — \
-                 the bitmap font would draw it as '?'",
+                 it may have no glyph",
                 ch, ch as u32
             );
         }
+    }
+
+    #[test]
+    fn symbols_without_a_glyph_never_reach_the_notes() {
+        assert_eq!(strip_inline("tray → Record 🎉now"), "tray -> Record now");
     }
 
     #[test]
@@ -998,7 +918,7 @@ mod tests {
 
         let max_line = WIN_W as i32 - PAD * 2;
         let max_label = 200 - 16;
-        assert!(bitmap_font::measure("Copy update command", 1) <= max_label);
+        assert!(measure("Copy update command", 1) <= max_label);
 
         let os_releases = [
             None,
@@ -1028,12 +948,12 @@ mod tests {
                     panic!("{channel:?} must be package-managed");
                 };
                 assert!(
-                    bitmap_font::measure(hint, 1) <= max_line,
+                    measure(hint, 1) <= max_line,
                     "hint too wide for the dialog ({channel:?}): {hint:?}"
                 );
                 if let Some(cmd) = &command {
                     assert!(
-                        bitmap_font::measure(cmd, 1) <= max_line,
+                        measure(cmd, 1) <= max_line,
                         "command too wide for the dialog ({channel:?}): {cmd:?}"
                     );
                     // The bitmap font only has glyphs for printable ASCII.

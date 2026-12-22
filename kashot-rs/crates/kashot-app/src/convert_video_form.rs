@@ -28,33 +28,16 @@ use std::time::Instant;
 
 use anyhow::{anyhow, Result};
 use softbuffer::{Context, Surface};
-use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId};
 
-use kashot_core::color::Rgba as KashotRgba;
 
-use crate::bitmap_font;
+use crate::dialog::*;
 use crate::painter;
 
 // Shared dialog palette.
-const BG_TOP:        u32 = 0x0008_0c0a;
-const BG_BODY:       u32 = 0x000a_0e0c;
-const HEADER_RULE:   u32 = 0x0014_2a1f;
-const PANEL_BORDER:  u32 = 0x0014_2a1f;
-const FIELD_BG:      u32 = 0x0006_0a08;
-const FIELD_BORDER:  u32 = 0x001c_2e25;
-const TEXT_BRIGHT:   u32 = 0x00e8_ffe8;
-const TEXT_MUTED:    u32 = 0x009c_b0a4;
-const TEXT_DIM:      u32 = 0x0068_7a70;
-const SECTION_TINT:  u32 = 0x0066_ffb6;
-const LASER:         u32 = 0x0000_ff95;
-const LASER_DIM:     u32 = 0x0000_8050;
-const HOVER_FILL:    u32 = 0x0010_2018;
-const DANGER:        u32 = 0x00ff_7a6f;
-const OK_TINT:       u32 = 0x004d_ffb0;
 
 const WIN_W: u32 = 760;
 const WIN_H: u32 = 720;
@@ -83,6 +66,10 @@ impl VidQuality {
     fn x264_crf(&self) -> &'static str { match self { Self::Low=>"28", Self::Med=>"23", Self::High=>"20" } }
     /// libx264 preset — speed/compression tradeoff.
     fn x264_preset(&self) -> &'static str { match self { Self::Low=>"fast", Self::Med=>"medium", Self::High=>"slow" } }
+    /// GIF palette size and dithering, which is what a GIF's size hangs on.
+    fn gif_palette(&self) -> (u32, &'static str) {
+        match self { Self::Low=>(48, "bayer:bayer_scale=4"), Self::Med=>(128, "sierra2_4a"), Self::High=>(256, "sierra2_4a") }
+    }
     /// libvpx-vp9 CRF. Range is 0..63; 38 / 32 / 28 mirrors the x264 stops.
     fn vp9_crf(&self) -> &'static str { match self { Self::Low=>"38", Self::Med=>"32", Self::High=>"28" } }
 }
@@ -196,7 +183,8 @@ impl VidFormat {
                     filter.push(',');
                     filter.push_str(scale);
                 }
-                filter.push_str(",split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=sierra2_4a");
+                let (colors, dither) = quality.gif_palette();
+                filter.push_str(&format!(",split[s0][s1];[s0]palettegen=max_colors={colors}:stats_mode=diff[p];[s1][p]paletteuse=dither={dither}"));
                 vec![
                     "-y".into(), "-i".into(), src.into(),
                     "-vf".into(), filter,
@@ -265,13 +253,13 @@ pub struct ConvertVideoView {
 
 impl ConvertVideoView {
     pub fn new(loop_target: &ActiveEventLoop) -> Result<Self> {
-        let (cx, cy) = centered_origin(loop_target, WIN_W, WIN_H);
+        let (size, origin) = placement(loop_target, WIN_W, WIN_H);
         let attrs = WindowAttributes::default()
             .with_title("KAShot — Convert video")
             .with_decorations(true)
             .with_resizable(false)
-            .with_inner_size(PhysicalSize::new(WIN_W, WIN_H))
-            .with_position(PhysicalPosition::new(cx, cy))
+            .with_inner_size(size)
+            .with_position(origin)
             .with_window_icon(crate::brand_icon::shared());
 
         let window = loop_target
@@ -338,7 +326,7 @@ impl ConvertVideoView {
                 }, ..
             } => self.outcome = Some(ConvertVideoOutcome::Closed),
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = (position.x as i32, position.y as i32);
+                self.cursor = to_logical(&self.window, WIN_W, position);
                 let new_hover = self.hit_test(self.cursor.0, self.cursor.1);
                 self.window.set_cursor(if new_hover.is_some() { CursorIcon::Pointer } else { CursorIcon::Default });
                 if new_hover != self.hover {
@@ -551,14 +539,10 @@ impl ConvertVideoView {
         };
         let win_w = w.get() as usize;
         let win_h = h.get() as usize;
-        for y in 0..win_h {
-            let band = if (y as i32) < HEADER_H { BG_TOP } else { BG_BODY };
-            for x in 0..win_w { buf[y * win_w + x] = band; }
-        }
-        h_line(&mut buf, win_w, win_h, 0, win_w as i32, HEADER_H, HEADER_RULE);
         let _ = PANEL_BORDER;
 
-        let mut surf = BufferSurface { buf: &mut buf, w: win_w as i32, h: win_h as i32 };
+        let mut surf = Canvas::new(&mut buf, win_w, win_h, WIN_W);
+        surf.backdrop(HEADER_H);
 
         draw_text(&mut surf, PAD, 22, 2, "KASHOT // CONVERT VIDEO", argb_to_kashot(LASER));
         draw_text(&mut surf, PAD, 50, 1, "Re-encode MP4 / MOV / WEBM / MKV / GIF via bundled ffmpeg.",
@@ -605,7 +589,7 @@ impl ConvertVideoView {
         }
 
         // Status footer.
-        let footer_y = WIN_H as i32 - PAD - bitmap_font::GLYPH_H;
+        let footer_y = WIN_H as i32 - PAD - TEXT_H;
         match &self.status {
             Status::Idle => {}
             Status::Running { since } => {
@@ -678,18 +662,11 @@ fn row_visible_for(format: VidFormat, kind: WidgetKind) -> bool {
 
 fn section_header<S: painter::Surface>(surf: &mut S, text: &str, y: i32) {
     draw_text(surf, PAD, y, 1, text, argb_to_kashot(SECTION_TINT));
-    let tw = bitmap_font::measure(text, 1);
+    let tw = measure(text, 1);
     let rule_x0 = PAD + tw + 10;
     let rule_x1 = WIN_W as i32 - PAD;
-    let rule_y  = y + bitmap_font::GLYPH_H / 2;
-    for x in rule_x0..rule_x1 {
-        surf.write(x, rule_y, [
-            ((HEADER_RULE >> 16) & 0xFF) as u8,
-            ((HEADER_RULE >>  8) & 0xFF) as u8,
-            ( HEADER_RULE        & 0xFF) as u8,
-            0xFF,
-        ]);
-    }
+    let rule_y  = y + TEXT_H / 2;
+    fill_rect(surf, rule_x0, rule_y, rule_x1 - rule_x0, 1, argb_to_kashot(HEADER_RULE));
 }
 
 fn render_row<S: painter::Surface>(
@@ -706,12 +683,12 @@ fn render_row<S: painter::Surface>(
     if matches!(row.kind, WidgetKind::Convert | WidgetKind::Close) {
         let is_primary = row.kind == WidgetKind::Convert;
         let border = if is_primary { LASER } else if hovered { LASER_DIM } else { PANEL_BORDER };
-        let fill   = if is_primary && hovered { 0x0000_2818 } else if hovered { HOVER_FILL } else { 0x0000_0000 };
-        if fill != 0 { fill_rect(surf, rx, ry, rw, rh, argb_to_kashot(fill)); }
+        let fill   = if is_primary && hovered { PRIMARY_HOVER } else if hovered { HOVER_FILL } else { Ink::NONE };
+        if fill != Ink::NONE { fill_rect(surf, rx, ry, rw, rh, argb_to_kashot(fill)); }
         stroke_rect_argb(surf, rx, ry, rw, rh, argb_to_kashot(border));
-        let tw = bitmap_font::measure(row.label, 1);
+        let tw = measure(row.label, 1);
         let tx = rx + (rw - tw) / 2;
-        let ty = ry + (rh - bitmap_font::GLYPH_H) / 2;
+        let ty = ry + (rh - TEXT_H) / 2;
         let color = if is_primary { LASER } else { TEXT_BRIGHT };
         draw_text(surf, tx, ty, 1, row.label, argb_to_kashot(color));
         return;
@@ -740,7 +717,7 @@ fn render_row<S: painter::Surface>(
     let is_pill = !matches!(row.kind, WidgetKind::Source);
     if is_pill {
         let border = if selected { LASER } else if hovered { LASER_DIM } else { FIELD_BORDER };
-        let fill   = if selected { 0x000c_2820 } else if hovered { HOVER_FILL } else { FIELD_BG };
+        let fill   = if selected { SELECTED_FILL } else if hovered { HOVER_FILL } else { FIELD_BG };
         fill_rect(surf, rx, ry, rw, rh, argb_to_kashot(fill));
         stroke_rect_argb(surf, rx, ry, rw, rh, argb_to_kashot(border));
         // Big labels for format; slightly smaller for the secondary
@@ -750,9 +727,9 @@ fn render_row<S: painter::Surface>(
             WidgetKind::FormatMp4 | WidgetKind::FormatMov
             | WidgetKind::FormatWebm | WidgetKind::FormatMkv | WidgetKind::FormatGif)
         { 2 } else { 1 };
-        let tw = bitmap_font::measure(row.label, label_scale);
+        let tw = measure(row.label, label_scale);
         let tx = rx + (rw - tw) / 2;
-        let ty = ry + (rh - bitmap_font::GLYPH_H * label_scale) / 2;
+        let ty = ry + (rh - text_h(label_scale)) / 2;
         let color = if selected { LASER } else { TEXT_BRIGHT };
         draw_text(surf, tx, ty, label_scale, row.label, argb_to_kashot(color));
         return;
@@ -761,7 +738,7 @@ fn render_row<S: painter::Surface>(
     if hovered && row.kind == WidgetKind::Source {
         fill_rect(surf, rx, ry, rw, rh, argb_to_kashot(HOVER_FILL));
     }
-    let label_y = ry + (rh - bitmap_font::GLYPH_H) / 2;
+    let label_y = ry + (rh - TEXT_H) / 2;
     draw_text(surf, rx + 6, label_y, 1, row.label, argb_to_kashot(TEXT_BRIGHT));
 
     let val_x = rx + LABEL_W;
@@ -778,7 +755,7 @@ fn render_row<S: painter::Surface>(
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| "(pick a video)".to_owned());
         let truncated = truncate_for(&val, path_w - 14);
-        let ty = val_y + (val_h - bitmap_font::GLYPH_H) / 2;
+        let ty = val_y + (val_h - TEXT_H) / 2;
         let color = if source.is_some() { TEXT_BRIGHT } else { TEXT_DIM };
         draw_text(surf, val_x + 7, ty, 1, &truncated, argb_to_kashot(color));
         let bx = val_x + path_w + 8;
@@ -787,111 +764,19 @@ fn render_row<S: painter::Surface>(
         let bh = val_h;
         stroke_rect_argb(surf, bx, by, bw, bh, argb_to_kashot(if hovered { LASER_DIM } else { FIELD_BORDER }));
         let label = "Browse...";
-        let tw = bitmap_font::measure(label, 1);
+        let tw = measure(label, 1);
         let tx = bx + (bw - tw) / 2;
-        let ty = by + (bh - bitmap_font::GLYPH_H) / 2;
+        let ty = by + (bh - TEXT_H) / 2;
         draw_text(surf, tx, ty, 1, label, argb_to_kashot(TEXT_BRIGHT));
     }
 }
 
 // ── tiny rendering helpers ──────────────────────────────────────────────────
 
-struct BufferSurface<'a, 'b> {
-    buf: &'a mut softbuffer::Buffer<'b, Rc<Window>, Rc<Window>>,
-    w:   i32,
-    h:   i32,
-}
 
-impl<'a, 'b> painter::Surface for BufferSurface<'a, 'b> {
-    fn width(&self)  -> i32 { self.w }
-    fn height(&self) -> i32 { self.h }
-    fn read(&self, x: i32, y: i32) -> [u8; 4] {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h { return [0, 0, 0, 0xFF]; }
-        let p = self.buf[(y as usize) * (self.w as usize) + (x as usize)];
-        [((p >> 16) & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, (p & 0xFF) as u8, 0xFF]
-    }
-    fn write(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h { return; }
-        let dst = (y as usize) * (self.w as usize) + (x as usize);
-        self.buf[dst] = ((rgba[0] as u32) << 16) | ((rgba[1] as u32) << 8) | rgba[2] as u32;
-    }
-}
 
-fn argb_to_kashot(argb: u32) -> KashotRgba {
-    KashotRgba {
-        r: ((argb >> 16) & 0xFF) as u8,
-        g: ((argb >>  8) & 0xFF) as u8,
-        b: ( argb        & 0xFF) as u8,
-        a: 255,
-    }
-}
 
-fn h_line(
-    buf: &mut softbuffer::Buffer<'_, Rc<Window>, Rc<Window>>,
-    win_w: usize, win_h: usize,
-    x0: i32, x1: i32, y: i32, color: u32,
-) {
-    if y < 0 || y as usize >= win_h { return; }
-    let a = x0.max(0) as usize;
-    let b = (x1 - 1).min(win_w as i32 - 1).max(0) as usize;
-    for x in a..=b { buf[y as usize * win_w + x] = color; }
-}
 
-fn fill_rect<S: painter::Surface>(s: &mut S, x: i32, y: i32, w: i32, h: i32, color: KashotRgba) {
-    let rgba = [color.r, color.g, color.b, color.a];
-    for yy in y..y + h { for xx in x..x + w { s.write(xx, yy, rgba); } }
-}
 
-fn stroke_rect_argb<S: painter::Surface>(s: &mut S, x: i32, y: i32, w: i32, h: i32, color: KashotRgba) {
-    let rgba = [color.r, color.g, color.b, color.a];
-    for xx in x..x + w { s.write(xx, y, rgba); s.write(xx, y + h - 1, rgba); }
-    for yy in y..y + h { s.write(x, yy, rgba); s.write(x + w - 1, yy, rgba); }
-}
 
-fn draw_text<S: painter::Surface>(s: &mut S, x: i32, y: i32, scale: i32, text: &str, color: KashotRgba) {
-    painter::draw_text(s, x, y, scale, text, color);
-}
 
-fn centered_origin(loop_target: &ActiveEventLoop, w: u32, h: u32) -> (i32, i32) {
-    let primary = loop_target.primary_monitor()
-        .or_else(|| loop_target.available_monitors().next());
-    let (mon_x, mon_y, mon_w, mon_h) = match primary {
-        Some(m) => {
-            let pos  = m.position();
-            let size = m.size();
-            (pos.x as i32, pos.y as i32, size.width as i32, size.height as i32)
-        }
-        None => (0, 0, 1920, 1080),
-    };
-    let x = mon_x + (mon_w - w as i32) / 2;
-    let y = mon_y + (mon_h - h as i32) / 2;
-    (x.max(mon_x), y.max(mon_y))
-}
-
-/// Shrink `s` until it fits in `max_px` at scale 1, eliding the middle instead
-/// of the tail: these fields mostly hold filesystem paths, and the leaf name at
-/// the end is the part worth reading.
-fn truncate_for(s: &str, max_px: i32) -> String {
-    if bitmap_font::measure(s, 1) <= max_px { return s.to_owned(); }
-    let ellipsis = "..";
-    // A glyph advances GLYPH_W plus the one-pixel gap that follows it; `measure`
-    // drops that gap only after the very last glyph, so a run of `n` chars is
-    // `n * advance - 1` wide and `n` chars fit while `n * advance - 1 <= max_px`.
-    let advance = bitmap_font::GLYPH_W + 1;
-    let fits = (max_px + 1) / advance;
-    let ell_n = ellipsis.chars().count() as i32;
-    if fits <= ell_n {
-        return ellipsis.chars().take(fits.max(0) as usize).collect();
-    }
-    // Split the remaining budget two-thirds in favour of the tail.
-    let keep = fits - ell_n;
-    let tail = (keep * 2 / 3).max(1) as usize;
-    let head = keep as usize - tail;
-    // `fits < s.chars().count()` here (the early return covers the rest), so the
-    // head and tail slices can never overlap.
-    let chars: Vec<char> = s.chars().collect();
-    let mut out: String = chars[..head].iter().collect();
-    out.push_str(ellipsis);
-    out.extend(&chars[chars.len() - tail..]);
-    out
-}

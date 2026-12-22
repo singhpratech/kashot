@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use chrono::Local;
 use kashot_core::hotkeys::HotkeyAction;
+use kashot_core::settings::ScreenshotFormat;
 use kashot_core::region::{
     indicator_placement, record_rect_from_selection, CaptureRect, DesktopBounds,
 };
-use kashot_core::AppSettings;
+use kashot_core::{AppSettings, InstallChannel};
 use kashot_platform::{
     capture::capture_all_screens,
     hotkey::HotkeyManager,
@@ -23,9 +24,11 @@ use kashot_platform::{
 };
 
 use crate::about_form::{AboutOutcome, AboutView};
+use crate::countdown::CountdownView;
 use crate::convert_image_form::{ConvertImageOutcome, ConvertImageView};
 use crate::convert_video_form::{ConvertVideoOutcome, ConvertVideoView};
 use crate::editor::{Overlay, OverlayGroup, OverlayOutcome, VideoCommit};
+use crate::install_source;
 use crate::firstrun_form::{FirstRunOutcome, FirstRunView};
 use crate::pin::PinView;
 use crate::recording_indicator::RecordingIndicator;
@@ -45,7 +48,18 @@ pub fn run() -> Result<()> {
     // than to show it on every launch.
     let first_run = AppSettings::settings_path().map(|p| !p.exists()).unwrap_or(false);
 
-    let settings = AppSettings::load();
+    // Missing keys and a missing file are fine; a file we can't parse is the
+    // user's own edit with a typo in it. Run on defaults, say so, and leave
+    // the file alone.
+    let (settings, settings_error) = match AppSettings::read() {
+        Ok(s)  => (s, None),
+        Err(e) => (AppSettings::default(), Some(e)),
+    };
+    crate::dialog::set_theme(settings.theme());
+    if settings.start_with_windows && install_source::channel() != InstallChannel::Flatpak {
+        // Repairs an entry left pointing at an old path by an update.
+        if let Err(e) = set_autostart(true) { eprintln!("Start with system: {e}"); }
+    }
 
     // Asked once, at startup, and threaded through the app: the answer can't
     // change without a new login session, and both the startup notice and the
@@ -101,6 +115,13 @@ pub fn run() -> Result<()> {
 
     struct TrayApp {
         settings:   AppSettings,
+        /// Modification time of settings.json as we last read or wrote it. A
+        /// different one means somebody else edited the file.
+        settings_stamp: Option<std::time::SystemTime>,
+        /// Why settings.json can't be used, while it can't. Holds back the
+        /// save on exit so a typo never costs the user their file.
+        settings_error: Option<String>,
+        settings_checked: Instant,
         hotkeys:    Option<HotkeyManager>,
         /// Built on the first event-loop tick, not in `run()` — see
         /// `ensure_tray`. Stays `None` for the whole session if the build
@@ -160,6 +181,8 @@ pub fn run() -> Result<()> {
         /// or, on success, the worker will already have spawned the new
         /// kashot.exe and called `exit(0)` so this thread never returns.
         update_job: Option<std::thread::JoinHandle<Result<(), String>>>,
+        /// A "Capture in N s" that is still counting down.
+        pending_capture: Option<PendingCapture>,
         last_tick:  Instant,
         capturing:  bool,
         /// Path of the most recently saved recording this session — the
@@ -185,6 +208,12 @@ pub fn run() -> Result<()> {
         /// only transparent overlay that gets burned over this file
         /// instead of being saved as a screenshot.
         video_annotate: Option<PathBuf>,
+    }
+
+    struct PendingCapture {
+        until: Instant,
+        /// `None` when the window wouldn't open; the countdown still runs.
+        view:  Option<CountdownView>,
     }
 
     impl TrayApp {
@@ -225,6 +254,11 @@ pub fn run() -> Result<()> {
                 }
             }
 
+            if let Some(e) = &self.settings_error {
+                notify("KAShot — settings.json has a mistake",
+                    &format!("{e}\n\nRunning on default settings until it's fixed."), true);
+            }
+
             // One toast, only when there is something the user has to act on.
             // A portal binding that went through needs no announcement — it
             // just works — and the old unconditional "Wayland can't do this"
@@ -244,8 +278,8 @@ pub fn run() -> Result<()> {
                     TrayEvent::None                  => {}
                     TrayEvent::Capture               => self.capture(loop_target),
                     TrayEvent::CaptureFullScreen     => self.capture_full_screen(),
-                    TrayEvent::CaptureDelayed(secs)  => self.capture_after(loop_target, Duration::from_secs(secs as u64)),
-                    TrayEvent::CancelPending         => {} // handled inline by the delay loop
+                    TrayEvent::CaptureDelayed(secs)  => self.start_countdown(loop_target, Duration::from_secs(secs as u64)),
+                    TrayEvent::CancelPending         => self.cancel_countdown(),
                     TrayEvent::StartRecording(opts)  => self.start_recording(opts, loop_target, None),
                     TrayEvent::StartRegionRecording(opts) => self.begin_region_recording(opts, loop_target),
                     TrayEvent::StopRecording         => self.stop_recording(),
@@ -291,6 +325,8 @@ pub fn run() -> Result<()> {
             {
                 self.capture(loop_target);
             }
+            self.poll_countdown(loop_target);
+            self.poll_settings_file();
             // Nothing else watches the encoder between start and stop, so an
             // encoder that dies mid-recording (disk filled, capture device
             // unplugged, OOM kill) would otherwise leave the app flashing REC
@@ -320,46 +356,121 @@ pub fn run() -> Result<()> {
         }
 
         fn capture(&mut self, loop_target: &ActiveEventLoop) {
-            self.capture_after(loop_target, Duration::ZERO);
+            self.open_editor(loop_target);
         }
 
-        /// Fire a capture after a user-facing delay, then open the overlay
-        /// editor so the user can drag a region. Used by the plain "Capture
-        /// Screen" menu/hotkey path (delay = 0) and the "Capture after delay…"
-        /// submenu entries (3 / 5 / 10 s).
-        ///
-        /// During any countdown the tray's GTK main context is still pumped
-        /// (on Linux) so the icon stays responsive.
-        fn capture_after(&mut self, loop_target: &ActiveEventLoop, user_delay: Duration) {
+        /// "Capture in 3 / 5 / 10 s": show the countdown and carry on. The
+        /// event loop keeps running, so the menu, a live recording and the
+        /// cancel click all work while it ticks.
+        fn start_countdown(&mut self, loop_target: &ActiveEventLoop, delay: Duration) {
             if self.capturing || self.overlay.is_some() { return; }
+            let until = Instant::now() + delay;
+            let view  = CountdownView::new(loop_target, until)
+                .map_err(|e| eprintln!("Countdown window failed to open: {e}")).ok();
+            self.pending_capture = Some(PendingCapture { until, view });
+            if let Some(t) = &self.tray { t.set_pending(true); }
+        }
+
+        fn cancel_countdown(&mut self) {
+            if self.pending_capture.take().is_some() {
+                if let Some(t) = &self.tray { t.set_pending(false); }
+            }
+        }
+
+        fn poll_countdown(&mut self, loop_target: &ActiveEventLoop) {
+            let Some(p) = self.pending_capture.as_mut() else { return; };
+            if p.view.as_ref().is_some_and(|v| v.cancelled) {
+                self.cancel_countdown();
+            } else if Instant::now() >= p.until {
+                if p.view.take().is_some() {
+                    // Close the window now and shoot a few turns of the event
+                    // loop later, so it can't end up in the picture.
+                    p.until = Instant::now() + Duration::from_millis(100);
+                } else {
+                    self.open_editor(loop_target);
+                }
+            } else if let Some(v) = p.view.as_mut() {
+                v.tick();
+            }
+        }
+
+        /// Write settings.json and remember that this version is ours.
+        fn persist_settings(&mut self) -> std::io::Result<()> {
+            self.settings.save()?;
+            self.settings_stamp = AppSettings::file_stamp();
+            self.settings_error = None;
+            Ok(())
+        }
+
+        /// Pick up edits made to settings.json outside the app, once a second.
+        fn poll_settings_file(&mut self) {
+            if self.settings_checked.elapsed() < Duration::from_secs(1) { return; }
+            self.settings_checked = Instant::now();
+            self.reload_settings_file();
+        }
+
+        fn reload_settings_file(&mut self) {
+            let stamp = AppSettings::file_stamp();
+            if stamp.is_none() || stamp == self.settings_stamp { return; }
+            self.settings_stamp = stamp;
+            match AppSettings::read() {
+                Ok(new) => {
+                    self.settings_error = None;
+                    let old = std::mem::replace(&mut self.settings, new);
+                    if let Some(v) = self.settings_view.as_mut() { v.reload(self.settings.clone()); }
+                    self.settings_changed(&old);
+                }
+                Err(e) => {
+                    notify("KAShot — settings.json has a mistake",
+                        &format!("{e}\n\nKeeping your previous settings until it's fixed."), true);
+                    self.settings_error = Some(e);
+                }
+            }
+        }
+
+        /// Make the running app match `self.settings` after it was replaced.
+        fn settings_changed(&mut self, old: &AppSettings) {
+            crate::dialog::set_theme(self.settings.theme());
+            if self.settings.start_with_windows != old.start_with_windows {
+                let on = self.settings.start_with_windows;
+                let apply = move || if let Err(e) = set_autostart(on) {
+                    eprintln!("Start with system: {e}");
+                    notify("KAShot — couldn't change Start with system", &e.to_string(), true);
+                };
+                // Flatpak may put a permission prompt up and wait for it.
+                if install_source::channel() == InstallChannel::Flatpak { std::thread::spawn(apply); }
+                else { apply(); }
+            }
+            // While Settings is open the hotkeys are released on purpose, so
+            // the rebind widget can see them; closing it applies them.
+            if self.settings_view.is_none() {
+                if let Some(hk) = self.hotkeys.as_mut() {
+                    // A shortcut the desktop refuses is the one failure the
+                    // user will notice and can't explain. Say so on screen.
+                    for (action, e) in apply_hotkeys(hk, &self.settings) {
+                        notify("KAShot — couldn't set that shortcut",
+                               &format!("{}: {e}", action.label()), true);
+                    }
+                }
+            }
+            // Every surface that quotes a hotkey is rebuilt in place, so a
+            // rebind shows without a restart.
+            if let Some(t) = &self.tray {
+                if let Err(e) = t.set_tooltip(&tray_tooltip(&self.settings)) {
+                    eprintln!("Tray tooltip update failed: {e}");
+                }
+                t.set_hotkey_labels(&menu_labels(&self.settings, self.portal_hotkey));
+            }
+        }
+
+        /// Freeze the desktop and open the overlay editor on it.
+        fn open_editor(&mut self, loop_target: &ActiveEventLoop) {
+            if self.capturing || self.overlay.is_some() { return; }
+            self.cancel_countdown();
             self.capturing = true;
 
-            if !user_delay.is_zero() {
-                eprintln!("Capturing in {} second{}…",
-                    user_delay.as_secs(),
-                    if user_delay.as_secs() == 1 { "" } else { "s" });
-                if let Some(t) = &self.tray { t.set_pending(true); }
-                let until = Instant::now() + user_delay;
-                let mut cancelled = false;
-                while Instant::now() < until {
-                    if let Some(t) = &self.tray {
-                        t.pump_events();
-                        // Drain pending tray events — if the user clicked
-                        // "Cancel pending capture", abort the countdown.
-                        if let TrayEvent::CancelPending = t.try_recv() {
-                            eprintln!("Cancel pending capture — aborting countdown.");
-                            cancelled = true;
-                            break;
-                        }
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                if let Some(t) = &self.tray { t.set_pending(false); }
-                if cancelled { self.capturing = false; return; }
-            }
-
             // Brief settle delay so the tray menu / flyout can fully dismiss
-            // before xcap shoots the desktop. On top of any user-facing delay.
+            // before xcap shoots the desktop.
             //
             // Windows needs more: the tray context menu has a fade-out
             // animation (~200–400ms depending on SPI_GETMENUFADE), and if the
@@ -429,9 +540,10 @@ pub fn run() -> Result<()> {
                 return;
             }
             if self.capturing || self.overlay.is_some() { return; }
+            self.cancel_countdown();
             self.capturing = true;
 
-            // Same settle delay as `capture_after`: the tray menu has to be
+            // Same settle delay as `open_editor`: the tray menu has to be
             // fully gone before the desktop is frozen, or the user drags their
             // region over a ghost of the menu.
             #[cfg(target_os = "windows")]
@@ -509,9 +621,10 @@ pub fn run() -> Result<()> {
         /// toast with the saved path since there's no overlay to confirm against.
         fn capture_full_screen(&mut self) {
             if self.capturing || self.overlay.is_some() { return; }
+            self.cancel_countdown();
             self.capturing = true;
 
-            // Same settle delay as capture_after so the tray menu / flyout fully
+            // Same settle delay as open_editor so the tray menu / flyout fully
             // dismisses before xcap shoots the desktop — otherwise the menu's
             // fade-out ghost lands in the screenshot.
             #[cfg(target_os = "windows")]
@@ -570,39 +683,20 @@ pub fn run() -> Result<()> {
             }
         }
 
-        /// Push the final cropped image into the system clipboard. Uses
-        /// arboard, which speaks the right protocol on every platform (X11
-        /// selection on Linux, NSPasteboard on macOS, OpenClipboard on
-        /// Windows). On Linux arboard runs a background thread to keep the
-        /// selection alive while the source process exits — that's fine
-        /// because Kashot stays resident. Watermark is applied first so the
-        /// pasted bitmap matches what `save_final` writes to disk.
+        /// Push the final cropped image into the system clipboard. Watermark is
+        /// applied first so the pasted bitmap matches what `save_final` writes
+        /// to disk.
         ///
-        /// Both failure arms toast. Copy is a dead end when it fails — the
+        /// A failure toasts. Copy is a dead end when it fails — the
         /// bitmap is dropped here and never reaches the save folder — so a
         /// silent stderr line meant the user pasted stale clipboard contents
         /// and never learned the shot was gone.
         fn copy_final(&mut self, mut img: image::ImageBuffer<image::Rgba<u8>, Vec<u8>>) {
             apply_watermark(&mut img, &self.settings);
-            let (w, h) = (img.width() as usize, img.height() as usize);
-            let bytes  = img.into_raw();
-            match arboard::Clipboard::new() {
-                Ok(mut clip) => {
-                    let data = arboard::ImageData {
-                        width:  w,
-                        height: h,
-                        bytes:  std::borrow::Cow::Owned(bytes),
-                    };
-                    if let Err(e) = clip.set_image(data) {
-                        eprintln!("Clipboard copy failed: {e}");
-                        notify("KAShot — copy failed",
-                            &kashot_core::failure::clipboard_failure(&e.to_string()), true);
-                    } else {
-                        eprintln!("Copied {w}×{h} to clipboard");
-                    }
-                }
+            match kashot_platform::copy_image_png(&img) {
+                Ok(()) => eprintln!("Copied {}×{} to clipboard", img.width(), img.height()),
                 Err(e) => {
-                    eprintln!("Clipboard unavailable: {e}");
+                    eprintln!("Clipboard copy failed: {e}");
                     notify("KAShot — copy failed",
                         &kashot_core::failure::clipboard_failure(&e.to_string()), true);
                 }
@@ -932,35 +1026,24 @@ pub fn run() -> Result<()> {
         fn apply_settings_outcome(&mut self, outcome: SettingsOutcome) -> bool {
             match outcome {
                 SettingsOutcome::Saved(new) => {
-                    self.settings = new;
-                    if let Err(e) = self.settings.save() {
+                    // The dialog's draft started from the last capture's tool
+                    // choices, and nothing can change them while it is open
+                    // except a capture that has already stored newer ones.
+                    let mut new = new;
+                    self.settings.copy_editor_choices_to(&mut new);
+                    let old = std::mem::replace(&mut self.settings, new);
+                    if let Err(e) = self.persist_settings() {
                         eprintln!("Failed to persist settings: {e}");
                         notify("KAShot — settings not saved",
                             &kashot_core::failure::settings_write_failure(&e.to_string()), true);
                     }
-                    if let Some(hk) = self.hotkeys.as_mut() {
-                        // A rebind the user just performed by hand is the
-                        // one failure they will definitely notice and least
-                        // expect an explanation for — on the portal backend
-                        // it can be refused outright. Say so where they are
-                        // looking, not on stderr.
-                        for (action, e) in apply_hotkeys(hk, &self.settings) {
-                            notify("KAShot — couldn't set that shortcut",
-                                   &format!("{}: {e}", action.label()), true);
-                        }
-                    }
-                    // Every surface that quotes a hotkey — the hover tooltip
-                    // and the menu rows — is rebuilt in place, so a rebind is
-                    // visible without restarting the app.
-                    if let Some(t) = &self.tray {
-                        if let Err(e) = t.set_tooltip(&tray_tooltip(&self.settings)) {
-                            eprintln!("Tray tooltip update failed: {e}");
-                        }
-                        t.set_hotkey_labels(&menu_labels(&self.settings, self.portal_hotkey));
-                    }
+                    self.settings_view = None;
+                    self.settings_changed(&old);
                     true
                 }
                 SettingsOutcome::Cancelled => {
+                    // The theme row previews live; put the saved one back.
+                    crate::dialog::set_theme(self.settings.theme());
                     // No persistence, but `show_settings` unregistered the
                     // global hotkeys on open — re-register the previous
                     // bindings so the user can capture again.
@@ -974,7 +1057,7 @@ pub fn run() -> Result<()> {
                         // Ensure the file exists so the editor has something
                         // to open; create it from current draft if missing.
                         if !p.exists() {
-                            let _ = self.settings.save();
+                            let _ = self.persist_settings();
                         }
                         open_url(&p.to_string_lossy());
                     }
@@ -1144,9 +1227,12 @@ pub fn run() -> Result<()> {
             // Decide the routing target *before* consuming the event so we
             // only dispatch once. Overlay wins if it owns the id; otherwise
             // search the pinned-window list.
-            enum Target { Overlay, Pinned(usize), Settings, Recording, About, FirstRun, Updates, ConvertImage, ConvertVideo, Unknown }
+            enum Target { Countdown, Overlay, Pinned(usize), Settings, Recording, About, FirstRun, Updates, ConvertImage, ConvertVideo, Unknown }
             let target = if self.overlay.as_ref().map(|ov| ov.window_id() == id).unwrap_or(false) {
                 Target::Overlay
+            } else if self.pending_capture.as_ref().and_then(|p| p.view.as_ref())
+                .is_some_and(|v| v.window_id() == id) {
+                Target::Countdown
             } else if self.settings_view.as_ref().map(|s| s.window_id() == id).unwrap_or(false) {
                 Target::Settings
             } else if self.recording_view.as_ref().map(|r| r.window_id() == id).unwrap_or(false) {
@@ -1188,6 +1274,11 @@ pub fn run() -> Result<()> {
                             OverlayOutcome::Pinned(img, p)  => { drop_overlay = true; pinned_payload = Some((img, p)); }
                             OverlayOutcome::RecordRegion(r) => { drop_overlay = true; record_region = Some(r); }
                         }
+                    }
+                }
+                Target::Countdown => {
+                    if let Some(v) = self.pending_capture.as_mut().and_then(|p| p.view.as_mut()) {
+                        v.handle_event(ev);
                     }
                 }
                 Target::Settings => {
@@ -1330,13 +1421,13 @@ pub fn run() -> Result<()> {
             }
 
             if drop_overlay {
-                // Pull back any per-tool slider values the editor mutated
-                // (currently just `marker_opacity`) so the next capture
-                // session opens with the same value. The editor already
-                // persisted it to settings.json on mouseup; this keeps the
-                // tray's in-memory copy aligned.
+                // The next capture opens with the tool, color, thickness and
+                // marker opacity this one ended with.
                 if let Some(ov) = self.overlay.as_ref() {
-                    self.settings.marker_opacity = ov.settings().marker_opacity;
+                    ov.remember_into(&mut self.settings);
+                }
+                if self.settings_error.is_none() {
+                    if let Err(e) = self.persist_settings() { eprintln!("Failed to persist settings: {e}"); }
                 }
                 self.overlay = None;
                 // A cancelled region-selection session must not leave its audio
@@ -1403,6 +1494,9 @@ pub fn run() -> Result<()> {
 
     let mut app = TrayApp {
         settings,
+        settings_stamp: AppSettings::file_stamp(),
+        settings_error: settings_error.clone(),
+        settings_checked: Instant::now(),
         hotkeys: hotkeys.take(),
         tray: None,
         tray_built: false,
@@ -1421,6 +1515,7 @@ pub fn run() -> Result<()> {
         convert_image_view: None,
         convert_video_view: None,
         update_job: None,
+        pending_capture: None,
         last_tick: Instant::now(),
         capturing: false,
         last_recording: None,
@@ -1432,8 +1527,19 @@ pub fn run() -> Result<()> {
 
     event_loop.run_app(&mut app).map_err(|e| anyhow!("run_app: {e}"))?;
 
-    let _ = app.settings.save();
+    // An edit made in the last second hasn't been picked up yet.
+    app.reload_settings_file();
+    if app.settings_error.is_none() { let _ = app.settings.save(); }
     Ok(())
+}
+
+/// Register or remove the login item for the way this copy was installed.
+fn set_autostart(on: bool) -> std::io::Result<()> {
+    let exe = match install_source::appimage_path() {
+        Some(p) => p,
+        None    => std::env::current_exe()?,
+    };
+    kashot_platform::autostart::set(on, &exe)
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
@@ -1452,8 +1558,8 @@ fn apply_watermark(img: &mut image::ImageBuffer<image::Rgba<u8>, Vec<u8>>, setti
     use kashot_core::color::Rgba;
     use kashot_core::settings::WatermarkAnchor;
     let scale = 2;
-    let text_w = crate::bitmap_font::measure(text, scale);
-    let text_h = crate::bitmap_font::GLYPH_H * scale;
+    let text_w = crate::painter::measure_label(text, scale);
+    let text_h = crate::painter::LABEL_H * scale;
     let pad    = 8;
     let img_w  = img.width()  as i32;
     let img_h  = img.height() as i32;
@@ -1487,14 +1593,31 @@ fn save_capture(
         .map_err(|e| anyhow!(kashot_core::failure::save_folder_failure(
             &dir.display().to_string(), &e.to_string())))?;
     let stamp = Local::now().format("%Y%m%d_%H%M%S");
-    let path  = dir.join(format!("kashot_{stamp}.png"));
-    bmp.save(&path)
+    let format = ScreenshotFormat::parse(&settings.screenshot_format);
+    let path   = dir.join(format!("kashot_{stamp}.{}", format.ext()));
+    write_image(&path, bmp, format)
         .map_err(|e| anyhow!(kashot_core::failure::save_write_failure(
             &path.display().to_string(), &e.to_string())))?;
     if settings.save_directory.is_empty() {
         settings.save_directory = dir.to_string_lossy().to_string();
     }
     Ok(path)
+}
+
+/// Quality of JPG screenshots: visually clean on text, a fraction of the PNG.
+const JPG_QUALITY: u8 = 92;
+
+fn write_image(
+    path:   &std::path::Path,
+    bmp:    &image::ImageBuffer<image::Rgba<u8>, Vec<u8>>,
+    format: ScreenshotFormat,
+) -> image::ImageResult<()> {
+    if format == ScreenshotFormat::Png { return bmp.save(path); }
+    // Neither JPG nor most BMP readers have a use for an alpha channel.
+    let rgb = image::DynamicImage::ImageRgba8(bmp.clone()).to_rgb8();
+    if format == ScreenshotFormat::Bmp { return rgb.save(path); }
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(file, JPG_QUALITY).encode_image(&rgb)
 }
 
 fn save_directory(s: &AppSettings) -> PathBuf {

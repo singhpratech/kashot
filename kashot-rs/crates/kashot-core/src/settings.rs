@@ -200,8 +200,15 @@ pub struct AppSettings {
     #[serde(rename = "PaletteIndex", default)]
     pub palette_index: i32,
 
-    #[serde(rename = "Theme", default = "default_theme")]
+    /// Dialog theme. Older files carry a `Theme` key instead, which always
+    /// said `Light` while the dialogs were always dark, because nothing read
+    /// it. It was never a choice, so it is ignored rather than honoured.
+    #[serde(rename = "DialogTheme", default = "default_theme")]
     pub theme: String,
+
+    /// File type screenshots are saved as: `PNG`, `JPG` or `BMP`.
+    #[serde(rename = "ScreenshotFormat", default = "default_screenshot_format")]
+    pub screenshot_format: String,
 
     /// Alpha (0..=255) applied to the Marker (highlighter) stroke. Default
     /// `0xC8` (200, ≈78 %) preserves the historical look; the editor's
@@ -231,13 +238,14 @@ impl Default for AppSettings {
             watermark_position:  default_watermark_position(),
             palette_index:       0,
             theme:               default_theme(),
+            screenshot_format:   default_screenshot_format(),
             marker_opacity:      default_marker_opacity(),
         }
     }
 }
 
 fn default_tool()        -> String  { "Pen".to_owned() }
-fn default_color_argb()  -> i32     { 0xFFFF_0000_u32 as i32 }
+fn default_color_argb()  -> i32     { crate::color::Rgba::RED.to_argb() }
 fn default_thickness()   -> f32     { 3.0 }
 /// Default capture key, as a Win32 VK.
 ///
@@ -263,10 +271,38 @@ fn default_hotkey_modifiers_flags() -> Modifiers {
 
 fn default_true()        -> bool    { true }
 fn default_watermark()   -> String  { "KAShot".to_owned() }
-fn default_theme()       -> String  { "Light".to_owned() }
+fn default_theme()       -> String  { ThemeName::default().as_str().to_owned() }
+fn default_screenshot_format() -> String { "PNG".to_owned() }
 fn default_watermark_opacity() -> f32 { 0.85 }
 fn default_watermark_position() -> String { "BottomRight".to_owned() }
 fn default_marker_opacity() -> u8 { 0xC8 }
+
+/// What `LastColorArgb` was written as before the editor ever used it.
+const UNUSED_LAST_COLOR: i32 = 0xFFFF_0000_u32 as i32;
+
+/// File type a screenshot is saved as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenshotFormat { Png, Jpg, Bmp }
+
+impl ScreenshotFormat {
+    /// Case-insensitive; anything unknown is PNG, which loses nothing.
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" => Self::Jpg,
+            "bmp"          => Self::Bmp,
+            _              => Self::Png,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Png => "PNG", Self::Jpg => "JPG", Self::Bmp => "BMP" }
+    }
+    pub fn ext(self) -> &'static str {
+        match self { Self::Png => "png", Self::Jpg => "jpg", Self::Bmp => "bmp" }
+    }
+    pub fn next(self) -> Self {
+        match self { Self::Png => Self::Jpg, Self::Jpg => Self::Bmp, Self::Bmp => Self::Png }
+    }
+}
 
 /// Anchor for the watermark inside the saved frame. JSON values are case-
 /// insensitive `TopLeft` / `TopRight` / `BottomLeft` / `BottomRight`.
@@ -300,13 +336,31 @@ impl AppSettings {
         Self::config_dir().map(|d| d.join("settings.json"))
     }
 
-    /// Load settings; missing or malformed file silently returns `Default`.
-    pub fn load() -> AppSettings {
-        let Some(path) = Self::settings_path() else { return AppSettings::default(); };
-        match fs::read_to_string(&path) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-            Err(_) => AppSettings::default(),
+    /// Parse a settings document, carrying older files forward.
+    pub fn from_json(txt: &str) -> Result<AppSettings, serde_json::Error> {
+        let mut s: AppSettings = serde_json::from_str(txt)?;
+        let raw: serde_json::Value = serde_json::from_str(txt)?;
+        if raw.get("DialogTheme").is_none() && s.last_color_argb == UNUSED_LAST_COLOR {
+            s.last_color_argb = default_color_argb();
         }
+        Ok(s)
+    }
+
+    /// Load settings. No file means defaults; a file that is there but can't
+    /// be used is an error, so the caller can say so and leave it alone
+    /// instead of saving defaults over the user's typo.
+    pub fn read() -> Result<AppSettings, String> {
+        let Some(path) = Self::settings_path() else { return Ok(AppSettings::default()); };
+        match fs::read_to_string(&path) {
+            Ok(txt) => Self::from_json(&txt).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(AppSettings::default()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// When settings.json was last written, by us or by anyone else.
+    pub fn file_stamp() -> Option<std::time::SystemTime> {
+        fs::metadata(Self::settings_path()?).ok()?.modified().ok()
     }
 
     /// Persist settings to `settings.json`.
@@ -326,6 +380,15 @@ impl AppSettings {
         let path = dir.join("settings.json");
         let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
         crate::atomic_file::write_atomic(&path, json.as_bytes())
+    }
+
+    /// Carry over what the editor remembers between captures.
+    pub fn copy_editor_choices_to(&self, other: &mut AppSettings) {
+        other.last_tool       = self.last_tool.clone();
+        other.last_color_argb = self.last_color_argb;
+        other.last_thickness  = self.last_thickness;
+        other.palette_index   = self.palette_index;
+        other.marker_opacity  = self.marker_opacity;
     }
 
     pub fn theme(&self) -> ThemeName {
@@ -363,9 +426,38 @@ mod tests {
     fn missing_keys_are_filled_with_defaults() {
         let s: AppSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(s.last_tool, "Pen");
-        assert_eq!(s.theme, "Light");
+        assert_eq!(s.theme(), ThemeName::Dark);
         assert_eq!(s.hotkey_virtual_key, default_vk());
         assert_eq!(s.hotkey(), Hotkey::default());
+    }
+
+    #[test]
+    fn the_old_theme_key_never_turns_dialogs_light() {
+        let s = AppSettings::from_json(r#"{"Theme":"Light"}"#).unwrap();
+        assert_eq!(s.theme(), ThemeName::Dark);
+        let s = AppSettings::from_json(r#"{"DialogTheme":"Light"}"#).unwrap();
+        assert_eq!(s.theme(), ThemeName::Light);
+    }
+
+    #[test]
+    fn a_picked_pure_red_survives_but_the_old_placeholder_does_not() {
+        let s = AppSettings::from_json(r#"{"LastColorArgb":-65536}"#).unwrap();
+        assert_eq!(s.last_color_argb, crate::color::Rgba::RED.to_argb());
+        let s = AppSettings::from_json(r#"{"LastColorArgb":-65536,"DialogTheme":"Dark"}"#).unwrap();
+        assert_eq!(s.last_color_argb, -65536);
+    }
+
+    #[test]
+    fn malformed_json_is_an_error_not_defaults() {
+        assert!(AppSettings::from_json("{ \"SaveDirectory\": ").is_err());
+    }
+
+    #[test]
+    fn screenshot_format_parses_and_cycles() {
+        assert_eq!(ScreenshotFormat::parse("jpeg"), ScreenshotFormat::Jpg);
+        assert_eq!(ScreenshotFormat::parse("tiff"), ScreenshotFormat::Png);
+        let f = ScreenshotFormat::Png;
+        assert_eq!(f.next().next().next(), f);
     }
 
     #[test]

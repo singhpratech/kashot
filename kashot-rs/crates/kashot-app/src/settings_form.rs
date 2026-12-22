@@ -9,6 +9,7 @@
 //!
 //!   PATHS         Screenshots folder (path display + Browse…)
 //!                 Recordings folder  (path display + Browse…)
+//!                 Save screenshots as (cycles PNG / JPG / BMP)
 //!   HOTKEYS       Capture region     (live binding + REBIND button →
 //!                                      capture next keypress)
 //!                 Capture full screen (same, plus CLEAR — optional)
@@ -33,40 +34,19 @@ use std::time::Instant;
 
 use anyhow::{anyhow, Result};
 use softbuffer::{Context, Surface};
-use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId};
 
 use kashot_core::{AppSettings, Hotkey, Modifiers as HkMods};
-use kashot_core::color::Rgba as KashotRgba;
 use kashot_core::hotkeys::{conflict_message, HotkeyAction};
-use kashot_core::settings::{vk_label, WatermarkAnchor};
+use kashot_core::settings::{vk_label, ScreenshotFormat, WatermarkAnchor};
+use kashot_core::ThemeName;
 
-use crate::bitmap_font;
+use crate::dialog::*;
 use crate::painter;
 
-// ── colors (laser-green / void-black brand) ─────────────────────────────────
-const BG_TOP:        u32 = 0x0008_0c0a;
-const BG_BODY:       u32 = 0x000a_0e0c;
-const HEADER_RULE:   u32 = 0x0014_2a1f;
-const PANEL_BORDER:  u32 = 0x0014_2a1f;
-const FIELD_BG:      u32 = 0x0006_0a08;
-const FIELD_BORDER:  u32 = 0x001c_2e25;
-const FIELD_FOCUS:   u32 = 0x0000_ff95;
-const TEXT_BRIGHT:   u32 = 0x00e8_ffe8;
-const TEXT_MUTED:    u32 = 0x009c_b0a4;
-const TEXT_DIM:      u32 = 0x0068_7a70;
-const SECTION_TINT:  u32 = 0x0066_ffb6;
-const LASER:         u32 = 0x0000_ff95;
-const LASER_DIM:     u32 = 0x0000_8050;
-const HOVER_FILL:    u32 = 0x0010_2018;
-const TOGGLE_OFF:    u32 = 0x0014_1c18;
-const TOGGLE_ON:     u32 = 0x0000_5a36;
-const TOGGLE_KNOB:   u32 = 0x0000_ff95;
-const TOGGLE_OFF_K:  u32 = 0x004a_5a52;
-const DANGER:        u32 = 0x00ff_7a6f;
 
 // ── geometry ────────────────────────────────────────────────────────────────
 const WIN_W: u32 = 640;
@@ -75,11 +55,9 @@ const WIN_W: u32 = 640;
 // padding band rather than the taller footer strip the convert dialogs
 // reserve: the only message this dialog shows inline is the hotkey-conflict
 // one, and that renders under the HOTKEYS block next to the rows it is
-// about. Keeping the window at or under 680 px matters — it doesn't scroll,
-// and a 768-tall screen has to fit the whole thing *plus* a title bar and a
-// 40-48 px panel, so the inter-row gap is 6 px rather than the 8 px the
-// other dialogs use.
-const WIN_H: u32 = 680;
+// about. The window doesn't scroll, so on a screen too short for it
+// `dialog::placement` shrinks the whole thing instead.
+const WIN_H: u32 = 720;
 const ROW_GAP: i32 = 6;
 const PAD:   i32 = 22;
 const ROW_H: i32 = 34;
@@ -103,6 +81,8 @@ const CARET_BLINK_MS: u128 = 530;
 enum WidgetKind {
     SaveFolder,
     RecordingsFolder,
+    /// File type screenshots are saved as; cycles PNG / JPG / BMP.
+    Format,
     /// Read-out box for one action's binding.
     HotkeyDisplay(HotkeyAction),
     /// "REBIND" button: arms capture of the next keypress for that action.
@@ -175,13 +155,13 @@ pub struct SettingsView {
 
 impl SettingsView {
     pub fn new(loop_target: &ActiveEventLoop, current: AppSettings) -> Result<Self> {
-        let (cx, cy) = centered_origin(loop_target, WIN_W, WIN_H);
+        let (size, origin) = placement(loop_target, WIN_W, WIN_H);
         let attrs = WindowAttributes::default()
             .with_title("KAShot — Settings")
             .with_decorations(true)
             .with_resizable(false)
-            .with_inner_size(PhysicalSize::new(WIN_W, WIN_H))
-            .with_position(PhysicalPosition::new(cx, cy))
+            .with_inner_size(size)
+            .with_position(origin)
             .with_window_icon(crate::brand_icon::shared());
 
         let window = loop_target
@@ -221,6 +201,13 @@ impl SettingsView {
 
     pub fn window_id(&self) -> WindowId { self.window.id() }
 
+    /// settings.json changed on disk while the dialog was open: show the new
+    /// values, so Save doesn't put the old ones back.
+    pub fn reload(&mut self, from_disk: AppSettings) {
+        self.draft = from_disk;
+        self.window.request_redraw();
+    }
+
     pub fn handle_event(&mut self, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
@@ -233,7 +220,7 @@ impl SettingsView {
                 self.mods_state = mods.state();
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = (position.x as i32, position.y as i32);
+                self.cursor = to_logical(&self.window, WIN_W, position);
                 // Continue any active opacity drag — the slider tracks the
                 // cursor's X coord even when the cursor leaves the row.
                 if self.dragging_opacity {
@@ -414,31 +401,11 @@ impl SettingsView {
         self.outcome = Some(SettingsOutcome::Saved(self.draft.clone()));
     }
 
-    /// Geometry of the opacity slider's track. Returns (x, y, width, height)
-    /// of the rectangle the knob can travel in. Source of truth for both
-    /// rendering and drag-tracking so the two stay in sync.
-    fn opacity_track(&self) -> Option<(i32, i32, i32, i32)> {
-        let row = self.rows.iter().find(|r| r.kind == WidgetKind::WatermarkOpacity)?;
-        let (rx, ry, rw, rh) = row.rect;
-        let vx = rx + LABEL_W;
-        let vw = rw - LABEL_W - 4;
-        let vy = ry + 4;
-        let vh = rh - 8;
-        Some((vx, vy, vw, vh))
-    }
-
-    /// Snap the watermark opacity to the cursor's X position inside the
-    /// slider track. Step is 1 % so the value reads as a clean percentage.
+    /// Snap the watermark opacity to the cursor's X position on the slider.
     fn set_opacity_from_cursor_x(&mut self) {
-        let Some((tx, _ty, tw, _th)) = self.opacity_track() else { return; };
-        if tw <= 1 { return; }
-        let cx = self.cursor.0;
-        let mut t = (cx - tx) as f32 / (tw - 1) as f32;
-        if !t.is_finite() { t = 0.0; }
-        t = t.clamp(0.0, 1.0);
-        // Quantize to 1 % so the display reads cleanly.
-        let q = (t * 100.0).round() / 100.0;
-        self.draft.watermark_opacity = q;
+        let Some(row) = self.rows.iter().find(|r| r.kind == WidgetKind::WatermarkOpacity) else { return; };
+        let track = slider_track(row.rect.0 + LABEL_W, row.rect.2 - LABEL_W - 4);
+        self.draft.watermark_opacity = slider_value(track, self.cursor.0);
         self.window.request_redraw();
     }
 
@@ -486,10 +453,18 @@ impl SettingsView {
                 }
             }
             WidgetKind::ThemeCycle => {
-                self.draft.theme = match self.draft.theme.as_str() {
-                    "Dark" => "Light".to_owned(),
-                    _      => "Dark".to_owned(),
+                let next = match self.draft.theme() {
+                    ThemeName::Dark  => ThemeName::Light,
+                    ThemeName::Light => ThemeName::Dark,
                 };
+                self.draft.theme = next.as_str().to_owned();
+                // Previewed right here; the tray loop puts the saved theme
+                // back if the user cancels.
+                set_theme(next);
+            }
+            WidgetKind::Format => {
+                let next = ScreenshotFormat::parse(&self.draft.screenshot_format).next();
+                self.draft.screenshot_format = next.as_str().to_owned();
             }
             WidgetKind::WatermarkToggle => {
                 self.draft.watermark_enabled = !self.draft.watermark_enabled;
@@ -572,9 +547,9 @@ impl SettingsView {
         // Header action bar — Edit-as-JSON sits leftmost on the right
         // side, then Cancel, then the primary Save button.
         let header_btn_y = (HEADER_H - BTN_H) / 2 + 4;
-        let save_w   = 110;
-        let cancel_w = 110;
-        let edit_w   = 140;
+        let save_w   = 96;
+        let cancel_w = 96;
+        let edit_w   = 120;
         let save_x   = WIN_W as i32 - PAD - save_w;
         let cancel_x = save_x   - 10 - cancel_w;
         let edit_x   = cancel_x - 10 - edit_w;
@@ -587,7 +562,8 @@ impl SettingsView {
 
         // PATHS
         rows.push(Row { kind: WidgetKind::SaveFolder,       label: "Screenshots folder", rect: (x, y, row_w, ROW_H) }); y += ROW_H + ROW_GAP;
-        rows.push(Row { kind: WidgetKind::RecordingsFolder, label: "Recordings folder",  rect: (x, y, row_w, ROW_H) }); y += ROW_H + 22;
+        rows.push(Row { kind: WidgetKind::RecordingsFolder, label: "Recordings folder",  rect: (x, y, row_w, ROW_H) }); y += ROW_H + ROW_GAP;
+        rows.push(Row { kind: WidgetKind::Format, label: "Save screenshots as", rect: (x, y, row_w, ROW_H) }); y += ROW_H + 22;
 
         // HOTKEYS — one row per action: a display box filling the left part
         // of the value column, REBIND anchored to the right edge, and CLEAR
@@ -646,15 +622,10 @@ impl SettingsView {
         let win_h = h.get() as usize;
 
         // Background — slim header band slightly lighter; body solid.
-        for y in 0..win_h {
-            let band = if (y as i32) < HEADER_H { BG_TOP } else { BG_BODY };
-            for x in 0..win_w { buf[y * win_w + x] = band; }
-        }
-        // Header rule below the brand + action bar.
-        h_line(&mut buf, win_w, win_h, 0, win_w as i32, HEADER_H, HEADER_RULE);
         let _ = FOOTER_H;
 
-        let mut surf = BufferSurface { buf: &mut buf, w: win_w as i32, h: win_h as i32 };
+        let mut surf = Canvas::new(&mut buf, win_w, win_h, WIN_W);
+        surf.backdrop(HEADER_H);
 
         // Title strip.
         draw_text(&mut surf, PAD, 18, 2, "KASHOT // SETTINGS",  argb_to_kashot(LASER));
@@ -715,19 +686,12 @@ impl SettingsView {
 
 fn section_header<S: painter::Surface>(surf: &mut S, text: &str, y: i32) {
     draw_text(surf, PAD, y, 1, text, argb_to_kashot(SECTION_TINT));
-    let tw = bitmap_font::measure(text, 1);
+    let tw = measure(text, 1);
     // Right-side rule from after the section title to the content edge.
     let rule_x0 = PAD + tw + 10;
     let rule_x1 = WIN_W as i32 - PAD;
-    let rule_y  = y + bitmap_font::GLYPH_H / 2;
-    for x in rule_x0..rule_x1 {
-        surf.write(x, rule_y, [
-            ((HEADER_RULE >> 16) & 0xFF) as u8,
-            ((HEADER_RULE >>  8) & 0xFF) as u8,
-            ( HEADER_RULE        & 0xFF) as u8,
-            0xFF,
-        ]);
-    }
+    let rule_y  = y + TEXT_H / 2;
+    fill_rect(surf, rule_x0, rule_y, rule_x1 - rule_x0, 1, argb_to_kashot(HEADER_RULE));
 }
 
 fn render_row<S: painter::Surface>(
@@ -742,14 +706,14 @@ fn render_row<S: painter::Surface>(
     if matches!(row.kind, WidgetKind::SaveBtn | WidgetKind::CancelBtn | WidgetKind::OpenJson) {
         let is_primary = row.kind == WidgetKind::SaveBtn;
         let border = if is_primary { LASER } else if hovered { LASER_DIM } else { PANEL_BORDER };
-        let fill   = if is_primary && hovered { 0x0000_2818 } else if hovered { HOVER_FILL } else { 0x0000_0000 };
-        if fill != 0 {
+        let fill   = if is_primary && hovered { PRIMARY_HOVER } else if hovered { HOVER_FILL } else { Ink::NONE };
+        if fill != Ink::NONE {
             fill_rect(surf, rx, ry, rw, rh, argb_to_kashot(fill));
         }
         stroke_rect_argb(surf, rx, ry, rw, rh, argb_to_kashot(border));
-        let tw = bitmap_font::measure(row.label, 1);
+        let tw = measure(row.label, 1);
         let tx = rx + (rw - tw) / 2;
-        let ty = ry + (rh - bitmap_font::GLYPH_H) / 2;
+        let ty = ry + (rh - TEXT_H) / 2;
         let color = if is_primary { LASER } else { TEXT_BRIGHT };
         draw_text(surf, tx, ty, 1, row.label, argb_to_kashot(color));
         return;
@@ -765,9 +729,9 @@ fn render_row<S: painter::Surface>(
             fill_rect(surf, rx, ry, rw, rh, argb_to_kashot(HOVER_FILL));
         }
         stroke_rect_argb(surf, rx, ry, rw, rh, argb_to_kashot(border));
-        let tw = bitmap_font::measure(row.label, 1);
+        let tw = measure(row.label, 1);
         let tx = rx + (rw - tw) / 2;
-        let ty = ry + (rh - bitmap_font::GLYPH_H) / 2;
+        let ty = ry + (rh - TEXT_H) / 2;
         let color = if bound { TEXT_BRIGHT } else { TEXT_DIM };
         draw_text(surf, tx, ty, 1, row.label, argb_to_kashot(color));
         return;
@@ -777,8 +741,8 @@ fn render_row<S: painter::Surface>(
     if let WidgetKind::HotkeyRebind(action) = row.kind {
         let active = capturing_hotkey == Some(action);
         let border = if active { LASER } else if hovered { LASER_DIM } else { FIELD_BORDER };
-        let fill   = if active { 0x0000_2818 } else if hovered { HOVER_FILL } else { 0x0000_0000 };
-        if fill != 0 {
+        let fill   = if active { PRIMARY_HOVER } else if hovered { HOVER_FILL } else { Ink::NONE };
+        if fill != Ink::NONE {
             fill_rect(surf, rx, ry, rw, rh, argb_to_kashot(fill));
         }
         stroke_rect_argb(surf, rx, ry, rw, rh, argb_to_kashot(border));
@@ -786,9 +750,9 @@ fn render_row<S: painter::Surface>(
         // button "armed" the capture state, even though the actual readout
         // lives in the display box to the left.
         let label = if active { "LISTENING" } else { row.label };
-        let tw = bitmap_font::measure(label, 1);
+        let tw = measure(label, 1);
         let tx = rx + (rw - tw) / 2;
-        let ty = ry + (rh - bitmap_font::GLYPH_H) / 2;
+        let ty = ry + (rh - TEXT_H) / 2;
         let color = if active { LASER } else { TEXT_BRIGHT };
         draw_text(surf, tx, ty, 1, label, argb_to_kashot(color));
         return;
@@ -797,7 +761,7 @@ fn render_row<S: painter::Surface>(
     // ── Setting rows ───────────────────────────────────────────────────────
     if hovered { fill_rect(surf, rx, ry, rw, rh, argb_to_kashot(HOVER_FILL)); }
 
-    let label_y = ry + (rh - bitmap_font::GLYPH_H) / 2;
+    let label_y = ry + (rh - TEXT_H) / 2;
     draw_text(surf, rx + 6, label_y, 1, row.label, argb_to_kashot(TEXT_BRIGHT));
 
     // Geometry of the value half: starts right of the label column, ends at
@@ -824,7 +788,7 @@ fn render_row<S: painter::Surface>(
                 _                      => folder_or_default_video(&draft.recordings_directory),
             };
             let truncated = truncate_for(&val, path_w - 16);
-            let ty = val_y + (val_h - bitmap_font::GLYPH_H) / 2;
+            let ty = val_y + (val_h - TEXT_H) / 2;
             // Dim the path when it's the resolved fallback (no explicit value
             // in settings) so the user can tell at a glance "this hasn't been
             // customized yet".
@@ -843,9 +807,9 @@ fn render_row<S: painter::Surface>(
             let b_border = if hovered { LASER_DIM } else { FIELD_BORDER };
             stroke_rect_argb(surf, bx, by, bw, bh, argb_to_kashot(b_border));
             let label = "Browse...";
-            let tw = bitmap_font::measure(label, 1);
+            let tw = measure(label, 1);
             let tx = bx + (bw - tw) / 2;
-            let ty = by + (bh - bitmap_font::GLYPH_H) / 2;
+            let ty = by + (bh - TEXT_H) / 2;
             draw_text(surf, tx, ty, 1, label, argb_to_kashot(TEXT_BRIGHT));
         }
         WidgetKind::HotkeyDisplay(action) => {
@@ -881,7 +845,7 @@ fn render_row<S: painter::Surface>(
                 }
             };
             let truncated = truncate_for(&text, box_w - 16);
-            let ty = val_y + (val_h - bitmap_font::GLYPH_H) / 2;
+            let ty = val_y + (val_h - TEXT_H) / 2;
             draw_text(surf, val_x + 8, ty, 1, &truncated, argb_to_kashot(color));
         }
         WidgetKind::WatermarkToggle | WidgetKind::StartWithOs => {
@@ -897,68 +861,32 @@ fn render_row<S: painter::Surface>(
             stroke_rect_argb(surf, val_x, val_y, val_w, val_h, argb_to_kashot(border));
             let text = &draft.watermark_text;
             let truncated = truncate_for(text, val_w - 16);
-            let ty = val_y + (val_h - bitmap_font::GLYPH_H) / 2;
+            let ty = val_y + (val_h - TEXT_H) / 2;
             let placeholder = text.is_empty();
             let shown = if placeholder { "(empty)" } else { truncated.as_str() };
             let color = if placeholder { TEXT_DIM } else { TEXT_BRIGHT };
             draw_text(surf, val_x + 8, ty, 1, shown, argb_to_kashot(color));
             if focused && caret_visible {
-                let caret_x = val_x + 8 + bitmap_font::measure(&truncated, 1) + 1;
+                let caret_x = val_x + 8 + measure(&truncated, 1) + 1;
                 let cy0 = val_y + 5;
                 let cy1 = val_y + val_h - 5;
-                for yy in cy0..cy1 {
-                    surf.write(caret_x, yy, [
-                        ((LASER >> 16) & 0xFF) as u8,
-                        ((LASER >>  8) & 0xFF) as u8,
-                        ( LASER        & 0xFF) as u8,
-                        0xFF,
-                    ]);
-                }
+                fill_rect(surf, caret_x, cy0, 1, cy1 - cy0, argb_to_kashot(LASER));
             }
         }
-        WidgetKind::WatermarkPos | WidgetKind::ThemeCycle => {
+        WidgetKind::WatermarkPos | WidgetKind::ThemeCycle | WidgetKind::Format => {
             // Cycle "pill": framed field + value + ↻ glyph on the right.
             fill_rect(surf, val_x, val_y, val_w, val_h, argb_to_kashot(FIELD_BG));
             stroke_rect_argb(surf, val_x, val_y, val_w, val_h, argb_to_kashot(FIELD_BORDER));
             let val = value_string(row.kind, draft);
-            let ty = val_y + (val_h - bitmap_font::GLYPH_H) / 2;
+            let ty = val_y + (val_h - TEXT_H) / 2;
             draw_text(surf, val_x + 8, ty, 1, &val, argb_to_kashot(TEXT_BRIGHT));
             // Cycle hint on the right edge — small text "↻" rendered as "[>]".
             let hint = "[>]";
-            let tw = bitmap_font::measure(hint, 1);
+            let tw = measure(hint, 1);
             draw_text(surf, val_x + val_w - tw - 8, ty, 1, hint, argb_to_kashot(LASER));
         }
         WidgetKind::WatermarkOpacity => {
-            // Draggable slider. Track is a thin dark groove with a brighter
-            // "filled" segment from left up to the current value. The knob
-            // is a 14×14 laser square that snaps to the current %.
-            let val_label = format!("{}%", (draft.watermark_opacity * 100.0).round() as i32);
-            let label_w   = bitmap_font::measure(&val_label, 1);
-            // Reserve room on the right for the % readout.
-            let track_pad_r = label_w + 14;
-            let track_x = val_x + 4;
-            let track_w = val_w - 8 - track_pad_r;
-            let track_h = 6;
-            let track_y = val_y + (val_h - track_h) / 2;
-            fill_rect(surf, track_x, track_y, track_w, track_h, argb_to_kashot(FIELD_BG));
-            stroke_rect_argb(surf, track_x, track_y, track_w, track_h, argb_to_kashot(FIELD_BORDER));
-            let t = draft.watermark_opacity.clamp(0.0, 1.0);
-            let fill_w = ((track_w as f32) * t).round() as i32;
-            if fill_w > 0 {
-                fill_rect(surf, track_x, track_y, fill_w, track_h, argb_to_kashot(LASER_DIM));
-            }
-            // Knob.
-            let knob_w = 14;
-            let knob_h = 14;
-            let kx = track_x + ((track_w - 1) as f32 * t).round() as i32 - knob_w / 2;
-            let kx = kx.clamp(track_x - 1, track_x + track_w - knob_w + 1);
-            let ky = track_y + (track_h - knob_h) / 2;
-            fill_rect(surf, kx, ky, knob_w, knob_h, argb_to_kashot(LASER));
-            stroke_rect_argb(surf, kx, ky, knob_w, knob_h, argb_to_kashot(TEXT_BRIGHT));
-            // Right-side %.
-            let lx = track_x + track_w + 10;
-            let ly = val_y + (val_h - bitmap_font::GLYPH_H) / 2;
-            draw_text(surf, lx, ly, 1, &val_label, argb_to_kashot(TEXT_BRIGHT));
+            draw_slider(surf, val_x, val_y, val_w, val_h, draft.watermark_opacity);
         }
         _ => {}
     }
@@ -980,8 +908,8 @@ fn draw_toggle<S: painter::Surface>(s: &mut S, x: i32, y: i32, h: i32, on: bool)
     fill_rect(s, knob_x, knob_y, knob_w, knob_w, argb_to_kashot(knob_color));
     // Label inside, opposite side of the knob.
     let label = if on { "ON" } else { "OFF" };
-    let tw = bitmap_font::measure(label, 1);
-    let ty = y + (h - bitmap_font::GLYPH_H) / 2;
+    let tw = measure(label, 1);
+    let ty = y + (h - TEXT_H) / 2;
     let tx = if on { x + 8 } else { x + w - tw - 8 };
     let color = if on { TEXT_BRIGHT } else { TEXT_MUTED };
     draw_text(s, tx, ty, 1, label, argb_to_kashot(color));
@@ -991,7 +919,8 @@ fn value_string(kind: WidgetKind, draft: &AppSettings) -> String {
     match kind {
         WidgetKind::WatermarkPos     => human_position(&draft.watermark_position),
         WidgetKind::WatermarkOpacity => format!("{}%", (draft.watermark_opacity * 100.0).round() as i32),
-        WidgetKind::ThemeCycle       => draft.theme.clone(),
+        WidgetKind::ThemeCycle       => draft.theme().as_str().to_owned(),
+        WidgetKind::Format           => ScreenshotFormat::parse(&draft.screenshot_format).as_str().to_owned(),
         _                            => String::new(),
     }
 }
@@ -1028,83 +957,12 @@ fn folder_or_default_video(v: &str) -> String {
 
 // ── tiny rendering helpers, scoped to this file ─────────────────────────────
 
-struct BufferSurface<'a, 'b> {
-    buf: &'a mut softbuffer::Buffer<'b, Rc<Window>, Rc<Window>>,
-    w:   i32,
-    h:   i32,
-}
 
-impl<'a, 'b> painter::Surface for BufferSurface<'a, 'b> {
-    fn width(&self)  -> i32 { self.w }
-    fn height(&self) -> i32 { self.h }
-    fn read(&self, x: i32, y: i32) -> [u8; 4] {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h { return [0, 0, 0, 0xFF]; }
-        let p = self.buf[(y as usize) * (self.w as usize) + (x as usize)];
-        [((p >> 16) & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, (p & 0xFF) as u8, 0xFF]
-    }
-    fn write(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h { return; }
-        let dst = (y as usize) * (self.w as usize) + (x as usize);
-        self.buf[dst] = ((rgba[0] as u32) << 16) | ((rgba[1] as u32) << 8) | rgba[2] as u32;
-    }
-}
 
-fn argb_to_kashot(argb: u32) -> KashotRgba {
-    KashotRgba {
-        r: ((argb >> 16) & 0xFF) as u8,
-        g: ((argb >>  8) & 0xFF) as u8,
-        b: ( argb        & 0xFF) as u8,
-        a: 255,
-    }
-}
 
-fn h_line(
-    buf: &mut softbuffer::Buffer<'_, Rc<Window>, Rc<Window>>,
-    win_w: usize, win_h: usize,
-    x0: i32, x1: i32, y: i32, color: u32,
-) {
-    if y < 0 || y as usize >= win_h { return; }
-    let a = x0.max(0) as usize;
-    let b = (x1 - 1).min(win_w as i32 - 1).max(0) as usize;
-    for x in a..=b {
-        buf[y as usize * win_w + x] = color;
-    }
-}
 
-fn fill_rect<S: painter::Surface>(s: &mut S, x: i32, y: i32, w: i32, h: i32, color: KashotRgba) {
-    let rgba = [color.r, color.g, color.b, color.a];
-    for yy in y..y + h {
-        for xx in x..x + w {
-            s.write(xx, yy, rgba);
-        }
-    }
-}
 
-fn stroke_rect_argb<S: painter::Surface>(s: &mut S, x: i32, y: i32, w: i32, h: i32, color: KashotRgba) {
-    let rgba = [color.r, color.g, color.b, color.a];
-    for xx in x..x + w { s.write(xx, y, rgba); s.write(xx, y + h - 1, rgba); }
-    for yy in y..y + h { s.write(x, yy, rgba); s.write(x + w - 1, yy, rgba); }
-}
 
-fn draw_text<S: painter::Surface>(s: &mut S, x: i32, y: i32, scale: i32, text: &str, color: KashotRgba) {
-    painter::draw_text(s, x, y, scale, text, color);
-}
-
-fn centered_origin(loop_target: &winit::event_loop::ActiveEventLoop, w: u32, h: u32) -> (i32, i32) {
-    let primary = loop_target.primary_monitor()
-        .or_else(|| loop_target.available_monitors().next());
-    let (mon_x, mon_y, mon_w, mon_h) = match primary {
-        Some(m) => {
-            let pos  = m.position();
-            let size = m.size();
-            (pos.x as i32, pos.y as i32, size.width as i32, size.height as i32)
-        }
-        None => (0, 0, 1920, 1080),
-    };
-    let x = mon_x + (mon_w - w as i32) / 2;
-    let y = mon_y + (mon_h - h as i32) / 2;
-    (x.max(mon_x), y.max(mon_y))
-}
 
 /// True for `KeyCode`s that represent a bare modifier — the rebind widget
 /// rejects these because "Ctrl alone" is rarely a meaningful global hotkey
@@ -1193,30 +1051,3 @@ fn vk_label_or_hex(vk: u32) -> String {
     vk_label(vk).map(str::to_owned).unwrap_or_else(|| format!("(0x{:02X})", vk))
 }
 
-/// Shrink `s` until it fits in `max_px` at scale 1, eliding the middle instead
-/// of the tail: these fields mostly hold filesystem paths, and the leaf name at
-/// the end is the part worth reading.
-fn truncate_for(s: &str, max_px: i32) -> String {
-    if bitmap_font::measure(s, 1) <= max_px { return s.to_owned(); }
-    let ellipsis = "..";
-    // A glyph advances GLYPH_W plus the one-pixel gap that follows it; `measure`
-    // drops that gap only after the very last glyph, so a run of `n` chars is
-    // `n * advance - 1` wide and `n` chars fit while `n * advance - 1 <= max_px`.
-    let advance = bitmap_font::GLYPH_W + 1;
-    let fits = (max_px + 1) / advance;
-    let ell_n = ellipsis.chars().count() as i32;
-    if fits <= ell_n {
-        return ellipsis.chars().take(fits.max(0) as usize).collect();
-    }
-    // Split the remaining budget two-thirds in favour of the tail.
-    let keep = fits - ell_n;
-    let tail = (keep * 2 / 3).max(1) as usize;
-    let head = keep as usize - tail;
-    // `fits < s.chars().count()` here (the early return covers the rest), so the
-    // head and tail slices can never overlap.
-    let chars: Vec<char> = s.chars().collect();
-    let mut out: String = chars[..head].iter().collect();
-    out.push_str(ellipsis);
-    out.extend(&chars[chars.len() - tail..]);
-    out
-}

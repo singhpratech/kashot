@@ -4,21 +4,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::color::Rgba;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeName {
     Light,
+    /// The look every release has shipped with, so also the default.
+    #[default]
     Dark,
-}
-
-impl Default for ThemeName {
-    fn default() -> Self {
-        ThemeName::Light
-    }
 }
 
 impl ThemeName {
     pub fn parse(s: &str) -> ThemeName {
-        if s.eq_ignore_ascii_case("dark") { ThemeName::Dark } else { ThemeName::Light }
+        if s.eq_ignore_ascii_case("light") { ThemeName::Light } else { ThemeName::Dark }
     }
 
     pub fn as_str(self) -> &'static str {

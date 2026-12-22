@@ -65,8 +65,26 @@ impl Tool {
         Tool::Pixelate,
     ];
 
+    /// Stable name for settings.json (`"Pen"`, `"Arrow"`, ...).
+    pub fn name(self) -> String { format!("{self:?}") }
+
+    pub fn from_name(s: &str) -> Option<Tool> {
+        Tool::ALL.iter().copied().find(|t| t.name().eq_ignore_ascii_case(s.trim()))
+    }
+
     pub fn from_key(c: char) -> Option<Tool> {
         let c = c.to_ascii_lowercase();
         Tool::ALL.iter().copied().find(|t| t.shortcut() == c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_round_trip() {
+        for t in Tool::ALL { assert_eq!(Tool::from_name(&t.name()), Some(t)); }
+        assert_eq!(Tool::from_name("nonsense"), None);
     }
 }

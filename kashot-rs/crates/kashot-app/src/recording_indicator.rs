@@ -45,7 +45,6 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel};
 
-use crate::bitmap_font;
 use crate::painter;
 
 const WIN_W: u32 = 220;
@@ -216,7 +215,7 @@ impl RecordingIndicator {
         // "REC" label.
         let rec_text = "REC";
         let rec_x = dx + 12;
-        let rec_y = dy - bitmap_font::GLYPH_H / 2;
+        let rec_y = dy - painter::LABEL_H / 2;
         draw_text(&mut surf, rec_x, rec_y, 1, rec_text, argb_to_rgba(TEXT_BRIGHT));
 
         // Timer "MM:SS".
@@ -224,7 +223,7 @@ impl RecordingIndicator {
         let mins = total / 60;
         let secs = total % 60;
         let timer = format!("{:02}:{:02}", mins, secs);
-        let timer_x = rec_x + bitmap_font::measure(rec_text, 1) + 12;
+        let timer_x = rec_x + painter::measure_label(rec_text, 1) + 12;
         let timer_y = rec_y;
         draw_text(&mut surf, timer_x, timer_y, 1, &timer, argb_to_rgba(TEXT_DIM));
 
@@ -234,9 +233,9 @@ impl RecordingIndicator {
         fill_rect(&mut surf, sx, sy, sw, sh, argb_to_rgba(fill));
         stroke_rect(&mut surf, sx, sy, sw, sh, argb_to_rgba(STOP_BORDER));
         let label = "STOP";
-        let lw = bitmap_font::measure(label, 1);
+        let lw = painter::measure_label(label, 1);
         let lx = sx + (sw - lw) / 2;
-        let ly = sy + (sh - bitmap_font::GLYPH_H) / 2;
+        let ly = sy + (sh - painter::LABEL_H) / 2;
         draw_text(&mut surf, lx, ly, 1, label, argb_to_rgba(STOP_TEXT));
 
         if let Err(e) = buf.present() {

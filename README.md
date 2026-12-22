@@ -15,7 +15,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-22c55e.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-0ea5e9)
-![Binary](https://img.shields.io/badge/binary-~7MB%20stripped-eab308)
+![Binary](https://img.shields.io/badge/binary-4--10MB%20stripped-eab308)
 ![No telemetry](https://img.shields.io/badge/telemetry-none-ec4899)
 [![Build](https://github.com/singhpratech/kashot/actions/workflows/build-rust.yml/badge.svg)](https://github.com/singhpratech/kashot/actions)
 
@@ -121,7 +121,7 @@ flatpak install kashot org.kashot.Kashot
 curl -fLO https://github.com/singhpratech/kashot/releases/latest/download/kashot-x86_64.AppImage
 chmod +x kashot-x86_64.AppImage && ./kashot-x86_64.AppImage
 
-sudo snap install kashot --edge   # Snap (edge channel)
+sudo snap install kashot          # Snap
 yay -S kashot                     # AUR (coming soon)
 ```
 
@@ -166,9 +166,9 @@ brew install --cask kashot
 | 🔄 | **Format conversion** — PNG ↔ JPG / WEBP / BMP · MP4 → MOV / WEBM / MKV / GIF |
 | 🏷️ | **Watermark** — editable text, 4 anchors, 0–100 % opacity slider |
 | ⌨️ | **Global hotkey** — defaults to `PrintScreen`; remappable via settings. On Linux Wayland the shortcut is requested through the `xdg-desktop-portal` GlobalShortcuts portal, so your desktop has the final say on the binding and lists it under its own keyboard settings |
-| ⏱️ | **Delayed capture** — 3 s / 5 s / 10 s countdown with tray indicator |
+| ⏱️ | **Delayed capture** — 3 s / 5 s / 10 s with an on-screen countdown; click it to cancel |
 | 🖥️ | **Multi-monitor** — single virtual-desktop capture, no per-screen switching |
-| 🌗 | **Themed dialogs** — Settings · About · Updates · Convert — same laser-green skin everywhere |
+| 🌗 | **Themed dialogs** — Settings · About · Updates · Convert — same laser-green skin everywhere, dark or light |
 | 🔒 | **No accounts. No telemetry. No upsell.** Free, open source (Apache-2.0) |
 
 </div>
@@ -195,7 +195,7 @@ Once a region is selected:
 </tr>
 <tr>
 <td><kbd>R</kbd> Rectangle</td><td><kbd>B</kbd> Blur / pixelate</td>
-<td></td><td></td>
+<td><kbd>Shift</kbd> Straight / square</td><td>Arrow keys Nudge</td>
 </tr>
 <tr>
 <td><kbd>E</kbd> Ellipse</td><td></td>
@@ -213,7 +213,7 @@ platform — same source, same UX on Windows, Linux, and macOS:
 ```sh
 cd kashot-rs
 cargo test  -p kashot-core               # pure-logic tests, no system deps
-cargo build --release --bin kashot       # ~7 MB stripped binary
+cargo build --release --bin kashot       # 4–10 MB stripped binary
 ./target/release/kashot
 ```
 

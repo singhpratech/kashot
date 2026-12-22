@@ -130,6 +130,20 @@ impl Annotation {
         Annotation { kind: AnnotationKind::Pixelate { start: a, end: a, block_size: 10 }, time: None }
     }
 
+    /// [`extend`](Self::extend) with Shift held. Freehand strokes have nothing
+    /// to constrain and behave as usual.
+    pub fn extend_constrained(&mut self, p: Point2) {
+        let p = match &self.kind {
+            AnnotationKind::Line { start, .. } | AnnotationKind::Arrow { start, .. }
+                => constrain(*start, p, false),
+            AnnotationKind::Rectangle { start, .. } | AnnotationKind::Ellipse { start, .. }
+            | AnnotationKind::Pixelate { start, .. }
+                => constrain(*start, p, true),
+            _ => p,
+        };
+        self.extend(p);
+    }
+
     /// Update the in-progress annotation with the latest mouse position.
     pub fn extend(&mut self, p: Point2) {
         match &mut self.kind {
@@ -144,6 +158,21 @@ impl Annotation {
             AnnotationKind::Step { .. }             => {}
         }
     }
+}
+
+/// Where a two-point drag from `a` ends while Shift is held: lines and arrows
+/// snap to the nearest 45 degrees, boxes and ellipses to equal sides.
+fn constrain(a: Point2, p: Point2, equal_sides: bool) -> Point2 {
+    let (dx, dy) = (p.x - a.x, p.y - a.y);
+    if equal_sides {
+        let side = dx.abs().max(dy.abs());
+        return Point2::new(a.x + side.copysign(dx), a.y + side.copysign(dy));
+    }
+    let step  = std::f32::consts::FRAC_PI_4;
+    let angle = (dy.atan2(dx) / step).round() * step;
+    // Project onto the snapped direction so the end stays under the cursor.
+    let len = dx * angle.cos() + dy * angle.sin();
+    Point2::new(a.x + len * angle.cos(), a.y + len * angle.sin())
 }
 
 // ── Color palettes ─────────────────────────────────────────────────────────
@@ -257,6 +286,24 @@ mod tests {
             AnnotationKind::Pen { points, .. } => assert_eq!(points.len(), 3),
             _ => panic!("wrong variant"),
         }
+    }
+
+    #[test]
+    fn shift_snaps_lines_and_squares_boxes() {
+        let o = Point2::new(10.0, 10.0);
+        let end = |mut a: Annotation, x: f32, y: f32| {
+            a.extend_constrained(Point2::new(x, y));
+            match a.kind {
+                AnnotationKind::Line { end, .. } | AnnotationKind::Rectangle { end, .. }
+                    => (end.x.round(), end.y.round()),
+                _ => panic!("wrong variant"),
+            }
+        };
+        let s = Stroke::default();
+        assert_eq!(end(Annotation::line(s, o), 110.0, 18.0),      (110.0, 10.0));
+        assert_eq!(end(Annotation::line(s, o), 14.0, -90.0),      (10.0, -90.0));
+        assert_eq!(end(Annotation::line(s, o), 110.0, 104.0),     (107.0, 107.0));
+        assert_eq!(end(Annotation::rectangle(s, o), 60.0, -20.0), (60.0, -40.0));
     }
 
     #[test]

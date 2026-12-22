@@ -13,6 +13,7 @@ pub mod hotkeys;
 pub mod dpi;
 pub mod edit;
 pub mod history;
+pub mod panel_layout;
 pub mod region;
 pub mod settings;
 pub mod shortcut;

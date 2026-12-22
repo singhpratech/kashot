@@ -41,6 +41,7 @@ use kashot_core::annotation::{Annotation, Point2, Stroke};
 use kashot_core::dpi::DisplayMap;
 use kashot_core::edit;
 use kashot_core::history::{EditOp, History};
+use kashot_core::panel_layout::{place_panels, place_popup, Orientation, PanelRequest};
 use kashot_core::settings::AppSettings;
 use kashot_core::state::{hit_test_edge_scaled, Edge};
 use kashot_core::tool::Tool;
@@ -134,6 +135,9 @@ enum State {
     /// dragging it. Mouse-move shifts the annotation under the cursor,
     /// mouse-up records one undoable `EditOp::Move`.
     MovingAnnotation,
+    /// The user is dragging the region itself (Select mode, or the record-
+    /// region picker, where there is no ink to grab).
+    MovingRegion,
 }
 
 /// What a pending Esc confirmation would throw away if the user goes
@@ -148,15 +152,15 @@ enum PendingDiscard {
     CloseOverlay,
 }
 
-/// Tool / action panel geometry. Mirrors `Kashot/OverlayForm.cs::PositionToolbars`:
-/// the tool panel is a vertical column adjacent to the right edge of the
-/// selection; the action panel is a horizontal row beneath the selection,
-/// right-aligned. Both fall back to the opposite side if they'd clip the
-/// screen edge. Free-floating, never covering the whole screen.
+/// Tool / action panel geometry. Both float around the selection; where they
+/// go, and whether the tool bar stands up or lies down, is decided by
+/// `kashot_core::panel_layout` through `Overlay::chrome`.
 const PANEL_BTN:    i32 = 36;
 const PANEL_GAP:    i32 = 4;
 const PANEL_PAD:    i32 = 5;
-const PANEL_RADIUS: i32 = 8;
+const PANEL_RADIUS: i32 = 10;
+/// Space between a panel and the selection, or another panel.
+const PANEL_MARGIN: i32 = 5;
 /// Wide gap between visually distinct groups inside the tool panel.
 const PANEL_GROUP_GAP: i32 = 8;
 /// Stroke widths the thickness button cycles through. The editor seeds
@@ -166,22 +170,18 @@ const PANEL_GROUP_GAP: i32 = 8;
 /// nearest entry above instead of advancing one step.
 const THICKNESSES: [f32; 3] = [2.0, 4.0, 8.0];
 
-/// Frame interval for the overlay's self-driven animations (the tool-panel
-/// glow and the action-panel attention pulse). Nothing in the event stream
-/// drives those, so `redraw` asks for its own next frame — paced to the
+/// Frame interval for the overlay's one self-driven animation, the action-
+/// panel attention pulse. Nothing in the event stream
+/// drives it, so `redraw` asks for its own next frame — paced to the
 /// same ~30 Hz the tray loop polls at, because re-arming unconditionally
 /// makes winit hand back the next redraw immediately and spins a core.
 const ANIM_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 
 // ── marker-opacity slider geometry ──────────────────────────────────────────
-// Tucked underneath the tool panel and only painted when `Tool::Marker` is
-// the active tool. Sized to comfortably fit a 140-px-wide track plus a "XX%"
-// readout without exceeding the available screen width on either side of the
-// selection. Anchored to the same X column as the tool panel so it feels
-// like a satellite of the Marker button rather than a free-floating widget.
+// Pops out next to the Marker button and only while `Tool::Marker` is the
+// active tool. Placed by `Overlay::chrome`.
 const MARKER_SLIDER_W:        i32 = 168;
 const MARKER_SLIDER_H:        i32 = 38;
-const MARKER_SLIDER_GAP:      i32 = 6;
 const MARKER_SLIDER_PAD:      i32 = 8;
 const MARKER_SLIDER_TRACK_H:  i32 = 16;
 const MARKER_SLIDER_KNOB_W:   i32 = 14;
@@ -211,13 +211,14 @@ fn duration_chip_label(idx: usize) -> &'static str {
     match idx % DURATION_CHOICES.len() { 0 => "End", 1 => "3s", 2 => "5s", _ => "10s" }
 }
 
-/// Tool-panel button identities. The first 9 mirror `Tool::ALL`; the last 4
+/// Tool-panel button identities. `Select` comes first, then `Tool::ALL`; the last 4
 /// (`Color`, `Thickness`, `Undo`, `Redo`) are buttons that don't pick a tool
 /// — they trigger a popup or an action. Mirrors C# CreateToolPanel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ToolPanelButton { Tool(Tool), Color, Thickness, Undo, Redo }
+enum ToolPanelButton { Select, Tool(Tool), Color, Thickness, Undo, Redo }
 
-const TOOL_PANEL_BUTTONS: [ToolPanelButton; 13] = [
+const TOOL_PANEL_BUTTONS: [ToolPanelButton; 14] = [
+    ToolPanelButton::Select,
     ToolPanelButton::Tool(Tool::Pen),
     ToolPanelButton::Tool(Tool::Line),
     ToolPanelButton::Tool(Tool::Arrow),
@@ -227,12 +228,28 @@ const TOOL_PANEL_BUTTONS: [ToolPanelButton; 13] = [
     ToolPanelButton::Tool(Tool::Text),
     ToolPanelButton::Tool(Tool::Step),
     ToolPanelButton::Tool(Tool::Pixelate),
-    // Visual divider sits between index 8 and 9 — see `tool_panel_dims`.
+    // Visual divider sits before `COLOR_BUTTON_IDX` — see `tool_panel_dims`.
     ToolPanelButton::Color,
     ToolPanelButton::Thickness,
     ToolPanelButton::Undo,
     ToolPanelButton::Redo,
 ];
+
+/// Positions in `TOOL_PANEL_BUTTONS` of the two buttons that own a pop-up.
+const MARKER_BUTTON_IDX: i32 = 6;
+const COLOR_BUTTON_IDX:  i32 = 10;
+
+/// The tool bar as placed: its rect `(x, y, w, h)` and which way it runs.
+type ToolPanel = ((i32, i32, i32, i32), Orientation);
+
+/// Placed editor widgets, each as `(x, y, w, h)`. `None` = not on screen.
+#[derive(Debug, Clone, Copy)]
+struct Chrome {
+    tools:   Option<ToolPanel>,
+    actions: (i32, i32, i32, i32),
+    slider:  Option<(i32, i32, i32, i32)>,
+    palette: Option<(i32, i32, i32, i32)>,
+}
 
 /// Action-panel buttons (horizontal row under the selection). Returning
 /// outcomes routed through `tray_loop`. `Close` mirrors C# OverlayForm
@@ -328,6 +345,11 @@ pub struct Overlay {
     /// palettes doesn't change the live stroke color until the user picks
     /// a new swatch. Mirrors C# `_paletteIndex`.
     palette_index: usize,
+    /// Hue / saturation / value the custom picker's handles sit at. Kept apart
+    /// from the color itself, which forgets its hue as soon as it is grey.
+    picker_hsv: (f32, f32, f32),
+    /// Which part of the custom picker is being dragged.
+    dragging_picker: Option<PickerPart>,
     /// Hovered tool/action/utility button → tooltip label + anchor pixel.
     /// Recomputed on every CursorMoved while in `Selected`. Mirrors the
     /// `tip` arg in C# OverlayForm `MakeButton(tip, …)`.
@@ -354,10 +376,6 @@ pub struct Overlay {
     /// the caret while the user composes but never written into the
     /// annotation — only `Ime::Commit` does that.
     ime_preedit: String,
-    /// Wall-clock when the overlay window opened. Drives the slow
-    /// sequential orange-neon glow that cycles through every tool-panel
-    /// button top-to-bottom (mirrors the website's tool-palette demo).
-    opened_at: std::time::Instant,
     /// Live `AppSettings` snapshot for the editor session. Most fields are
     /// read-only from here; `marker_opacity` is mutated by the per-tool
     /// slider below the panel and persisted on mouseup (and surfaced back
@@ -619,6 +637,7 @@ impl Overlay {
         // Video mode opens with the whole frame locked in as the selection
         // so every tool is immediately usable and nothing can be cropped.
         let (full_w, full_h) = (screenshot.width() as i32, screenshot.height() as i32);
+        let color = kashot_core::color::Rgba::from_argb(settings.last_color_argb);
         Ok(Overlay {
             display: DisplayMap::identity(full_w.max(0) as u32, full_h.max(0) as u32),
             screenshot,
@@ -632,10 +651,15 @@ impl Overlay {
             cursor:      (0, 0),
             anchor:      (0, 0),
             selection:   if video_mode { Some((0, 0, full_w, full_h)) } else { None },
-            tool:        Tool::Pen,
+            tool:        Tool::from_name(&settings.last_tool).unwrap_or_default(),
             // Seeded from the cycle list so the Thickness button steps
             // 4 -> 8 -> 2 from a known position (see `THICKNESSES`).
-            stroke:      Stroke { thickness: THICKNESSES[1], ..Stroke::default() },
+            stroke:      Stroke {
+                color,
+                thickness: THICKNESSES.iter().copied()
+                    .find(|t| (t - settings.last_thickness).abs() < 0.01)
+                    .unwrap_or(THICKNESSES[1]),
+            },
             annotations: Vec::new(),
             history:     History::new(),
             current:     None,
@@ -643,14 +667,15 @@ impl Overlay {
             mods:        ModifiersState::empty(),
             resize_edge: Edge::None,
             palette_open: false,
-            palette_index: 0,
+            palette_index: (settings.palette_index.max(0) as usize) % PALETTE_COUNT,
+            picker_hsv:    color.to_hsv(),
+            dragging_picker: None,
             hover_tip:     None,
             focus_pushed:  false,
             focus_attempts: 0,
             panel_pulse_started: None,
             last_was_selected:   false,
             ime_preedit:         String::new(),
-            opened_at:           std::time::Instant::now(),
             settings,
             dragging_marker_opacity: false,
             video_mode,
@@ -689,10 +714,31 @@ impl Overlay {
     /// Device pixels per logical desktop unit for the captured frame.
     fn display_scale(&self) -> f32 { self.display.scale() }
 
-    /// Read-only view of the editor's live settings — used by `tray_loop`
-    /// after the overlay closes to pull back any per-tool slider values
-    /// (currently just `marker_opacity`) the user changed mid-session.
-    pub fn settings(&self) -> &AppSettings { &self.settings }
+    /// Store what the next capture should start with: tool, color, thickness,
+    /// palette and marker opacity.
+    pub fn remember_into(&self, s: &mut AppSettings) {
+        s.last_tool       = self.tool.name();
+        s.last_color_argb = self.stroke.color.to_argb();
+        s.last_thickness  = self.stroke.thickness;
+        s.palette_index   = self.palette_index as i32;
+        s.marker_opacity  = self.settings.marker_opacity;
+    }
+
+    /// Follow the cursor on whichever part of the custom picker it grabbed.
+    fn pick_from_cursor(&mut self) {
+        let (Some(part), Some(popup)) = (self.dragging_picker,
+            self.selection.and_then(|sel| self.chrome(sel).palette)) else { return; };
+        let (x, y, w, h) = picker_rect((popup.0, popup.1), part);
+        let along = |v: i32, start: i32, len: i32| ((v - start) as f32 / (len - 1) as f32).clamp(0.0, 1.0);
+        let (tx, ty) = (along(self.cursor.0, x, w), along(self.cursor.1, y, h));
+        match part {
+            PickerPart::Shade => { self.picker_hsv.1 = tx; self.picker_hsv.2 = 1.0 - ty; }
+            PickerPart::Hue   => self.picker_hsv.0 = tx * 360.0,
+        }
+        let (hue, sat, val) = self.picker_hsv;
+        self.stroke.color = kashot_core::color::Rgba::from_hsv(hue, sat, val);
+        self.window.request_redraw();
+    }
 
     /// Snap `settings.marker_opacity` to the cursor's X position inside the
     /// slider track. Cursor X is clamped to the track so dragging past the
@@ -700,7 +746,7 @@ impl Overlay {
     /// out of 256 so every pixel of the track represents a distinct value.
     fn set_marker_opacity_from_cursor(&mut self) {
         let Some(sel) = self.selection else { return; };
-        let Some(panel) = marker_slider_rect(self.panel_bounds(sel), sel) else { return; };
+        let Some(panel) = self.chrome(sel).slider else { return; };
         let (tx, _ty, tw, _th) = marker_slider_track(panel);
         if tw <= 1 { return; }
         let cx = self.cursor.0;
@@ -821,6 +867,35 @@ impl Overlay {
         self.chrome_bounds((sel.0 + sel.2 / 2, sel.1 + sel.3 / 2))
     }
 
+    /// Every floating widget around `sel`, placed. Drawing, hit-testing and
+    /// tooltips all go through this, so a click always lands on what is on
+    /// screen.
+    fn chrome(&self, sel: (i32, i32, i32, i32)) -> Chrome {
+        let bounds   = self.panel_bounds(sel);
+        let timeline = (self.video_mode && self.duration.is_some())
+            .then(|| timeline_bar_rect(bounds));
+        let layout = place_panels(&PanelRequest {
+            bounds,
+            sel,
+            tools:   (!self.record_mode).then(tool_panel_dims),
+            actions: action_panel_dims(self.action_buttons()),
+            avoid:   timeline,
+            gap:     PANEL_MARGIN,
+        });
+        let mut avoid = vec![layout.actions];
+        avoid.extend(timeline);
+        let beside = |panel: ToolPanel, idx: i32, size: (i32, i32), avoid: &[(i32, i32, i32, i32)]| {
+            let (x0, y0, x1, y1) = tool_panel_button_rect(panel, idx);
+            place_popup(bounds, panel, (x0, y0, x1 - x0, y1 - y0), size, sel, avoid, PANEL_MARGIN)
+        };
+        let slider = layout.tools.filter(|_| self.tool == Tool::Marker)
+            .map(|p| beside(p, MARKER_BUTTON_IDX, (MARKER_SLIDER_W, MARKER_SLIDER_H), &avoid));
+        avoid.extend(slider);
+        let palette = layout.tools.filter(|_| self.palette_open)
+            .map(|p| beside(p, COLOR_BUTTON_IDX, palette_popup_dims(), &avoid));
+        Chrome { tools: layout.tools, actions: layout.actions, slider, palette }
+    }
+
     /// The action row for this session. Three shapes, one panel — see the
     /// button-list constants for why each session drops what it drops.
     fn action_buttons(&self) -> &'static [ActionButton] {
@@ -835,6 +910,15 @@ impl Overlay {
 
             WindowEvent::ModifiersChanged(m) => {
                 self.mods = m.state();
+                // Shift snaps the shape right away, not on the next mouse move.
+                if self.state == State::Drawing {
+                    use kashot_core::annotation::AnnotationKind::{Marker, Pen};
+                    let p = Point2::new(self.cursor.0 as f32, self.cursor.1 as f32);
+                    if let Some(a) = self.current.as_mut().filter(|a| !matches!(a.kind, Pen { .. } | Marker { .. })) {
+                        if self.mods.shift_key() { a.extend_constrained(p); } else { a.extend(p); }
+                        self.window.request_redraw();
+                    }
+                }
                 OverlayOutcome::Continue
             }
 
@@ -858,6 +942,10 @@ impl Overlay {
                     self.set_marker_opacity_from_cursor();
                     return OverlayOutcome::Continue;
                 }
+                if self.dragging_picker.is_some() {
+                    self.pick_from_cursor();
+                    return OverlayOutcome::Continue;
+                }
                 if self.dragging_playhead {
                     self.set_scrub_from_cursor(false);
                     return OverlayOutcome::Continue;
@@ -869,7 +957,8 @@ impl Overlay {
                     }
                     State::Drawing => {
                         if let Some(a) = self.current.as_mut() {
-                            a.extend(Point2::new(x as f32, y as f32));
+                            let p = Point2::new(x as f32, y as f32);
+                            if self.mods.shift_key() { a.extend_constrained(p); } else { a.extend(p); }
                             self.window.request_redraw();
                         }
                     }
@@ -889,6 +978,11 @@ impl Overlay {
                         }
                         self.move_last = self.cursor;
                         self.window.request_redraw();
+                    }
+                    State::MovingRegion => {
+                        let by = (self.cursor.0 - self.move_last.0, self.cursor.1 - self.move_last.1);
+                        self.move_last = self.cursor;
+                        self.move_region(by);
                     }
                     State::Selected => {
                         // Update the cursor icon based on which edge we're
@@ -1056,6 +1150,16 @@ impl Overlay {
         match key {
             Key::Named(NamedKey::Escape) => self.handle_escape(),
             Key::Named(NamedKey::Enter) => self.commit(),
+            Key::Named(k @ (NamedKey::ArrowLeft | NamedKey::ArrowRight
+                            | NamedKey::ArrowUp | NamedKey::ArrowDown)) => {
+                match k {
+                    NamedKey::ArrowLeft  => self.nudge(-1, 0),
+                    NamedKey::ArrowRight => self.nudge(1, 0),
+                    NamedKey::ArrowUp    => self.nudge(0, -1),
+                    _                    => self.nudge(0, 1),
+                }
+                OverlayOutcome::Continue
+            }
             // Select mode: Delete / Backspace remove the picked annotation.
             // Both are undoable; outside select mode neither key does
             // anything, exactly as before.
@@ -1211,6 +1315,32 @@ impl Overlay {
             return OverlayOutcome::Continue;
         }
         OverlayOutcome::Cancelled
+    }
+
+    /// Shift the region, keeping it on the desktop. Ink stays where it was
+    /// drawn: it points at the picture, not at the frame around it.
+    fn move_region(&mut self, by: (i32, i32)) {
+        let Some(sel) = self.selection.filter(|_| !self.video_mode) else { return; };
+        let size = self.window.inner_size();
+        self.selection = Some(edit::shift_rect_within(sel, by, (0, 0, size.width as i32, size.height as i32)));
+        self.hover_tip = None;
+        self.window.request_redraw();
+    }
+
+    /// Arrow keys: 1 px, or 10 with Shift. Moves the picked annotation if
+    /// there is one, the region otherwise.
+    fn nudge(&mut self, dx: i32, dy: i32) {
+        if self.state != State::Selected { return; }
+        let step = if self.mods.shift_key() { 10 } else { 1 };
+        let (dx, dy) = (dx * step, dy * step);
+        let picked = self.selected_idx.and_then(|i| Some((i, self.annotations.get_mut(i)?)));
+        if let Some((index, a)) = picked {
+            edit::translate(a, dx as f32, dy as f32);
+            self.history.record(EditOp::Move { index, dx: dx as f32, dy: dy as f32 });
+            self.window.request_redraw();
+        } else {
+            self.move_region((dx, dy));
+        }
     }
 
     /// Leave select mode and drop any annotation highlight.
@@ -1372,9 +1502,7 @@ impl Overlay {
         // never double as a drawing gesture.
         if self.pending_discard.is_some() {
             let on_close = self.selection.map_or(false, |sel| {
-                let lb = self.panel_bounds(sel);
-                let buttons = self.action_buttons();
-                action_panel_hit(action_panel_origin(lb, sel, buttons), self.cursor, buttons)
+                action_panel_hit(self.chrome(sel).actions, self.cursor, self.action_buttons())
                     == Some(ActionButton::Close)
             });
             if on_close { return self.confirm_discard(); }
@@ -1406,13 +1534,13 @@ impl Overlay {
         if self.state == State::Selected {
             if let Some(sel) = self.selection {
                 let lb = self.panel_bounds(sel);
-                let tp_origin = tool_panel_origin(lb, sel);
+                let chrome = self.chrome(sel);
 
                 // Color popup — must be tested before the tool panel itself
                 // so a click that falls on the popup doesn't get eaten by
                 // the panel underneath.
-                if self.palette_open {
-                    let pp_origin = palette_popup_origin(lb, tp_origin);
+                if let Some(popup) = chrome.palette {
+                    let pp_origin = (popup.0, popup.1);
                     // Header arrows — prev/next palette.
                     if let Some(prev) = palette_header_hit(pp_origin, self.cursor) {
                         if prev {
@@ -1426,8 +1554,14 @@ impl Overlay {
                     if let Some(idx) = palette_popup_hit(pp_origin, self.cursor) {
                         let pal = kashot_core::annotation::Palettes::get(self.palette_index);
                         self.stroke.color = pal.colors[idx];
+                        self.picker_hsv   = self.stroke.color.to_hsv();
                         self.palette_open = false;
                         self.window.request_redraw();
+                        return OverlayOutcome::Continue;
+                    }
+                    if let Some(part) = picker_hit(pp_origin, self.cursor) {
+                        self.dragging_picker = Some(part);
+                        self.pick_from_cursor();
                         return OverlayOutcome::Continue;
                     }
                     if !palette_popup_in(pp_origin, self.cursor) {
@@ -1441,15 +1575,15 @@ impl Overlay {
                 }
 
                 // Tool panel — absent in record mode, so it can't take clicks
-                // there either. The palette, the marker slider and the timeline
-                // are already unreachable in that mode (no Color button, no
-                // tool letter keys, not a video session).
-                if let Some((_, btn)) = tool_panel_hit(tp_origin, self.cursor)
-                    .filter(|_| !self.record_mode)
-                {
+                // there either.
+                if let Some((_, btn)) = chrome.tools.and_then(|p| tool_panel_hit(p, self.cursor)) {
                     match btn {
+                        ToolPanelButton::Select  => { self.select_mode = true; }
                         ToolPanelButton::Tool(t) => { self.tool = t; self.leave_select_mode(); }
-                        ToolPanelButton::Color   => { self.palette_open = !self.palette_open; }
+                        ToolPanelButton::Color   => {
+                            self.palette_open = !self.palette_open;
+                            self.hover_tip = None;
+                        }
                         ToolPanelButton::Thickness => {
                             // Cycle through the configured stroke widths,
                             // matching C# OverlayForm.CycleThickness.
@@ -1464,8 +1598,7 @@ impl Overlay {
                 }
 
                 // Action panel.
-                let ap_origin = action_panel_origin(lb, sel, self.action_buttons());
-                if let Some(action) = action_panel_hit(ap_origin, self.cursor, self.action_buttons()) {
+                if let Some(action) = action_panel_hit(chrome.actions, self.cursor, self.action_buttons()) {
                     return match action {
                         ActionButton::Pin    => self.commit_as_pin(),
                         ActionButton::Copy   => self.commit_as_copy(),
@@ -1480,14 +1613,10 @@ impl Overlay {
                 // value to the cursor X and arms drag-tracking until the
                 // user releases the mouse button (mirrors the watermark
                 // opacity slider in `settings_form.rs`).
-                if self.tool == Tool::Marker {
-                    if let Some(panel) = marker_slider_rect(lb, sel) {
-                        if marker_slider_hit(panel, self.cursor) {
-                            self.dragging_marker_opacity = true;
-                            self.set_marker_opacity_from_cursor();
-                            return OverlayOutcome::Continue;
-                        }
-                    }
+                if chrome.slider.is_some_and(|r| rect_contains(r, self.cursor)) {
+                    self.dragging_marker_opacity = true;
+                    self.set_marker_opacity_from_cursor();
+                    return OverlayOutcome::Continue;
                 }
 
                 // Video timeline + duration chip. Gated on `video_mode`
@@ -1552,15 +1681,19 @@ impl Overlay {
                         self.state      = State::MovingAnnotation;
                         self.move_last  = self.cursor;
                         self.move_total = (0.0, 0.0);
+                    } else if self.cursor_in_selection() && !self.video_mode {
+                        self.state     = State::MovingRegion;
+                        self.move_last = self.cursor;
                     }
                     self.window.request_redraw();
                     return OverlayOutcome::Continue;
                 }
                 if self.cursor_in_selection() {
-                    // Nothing to draw in record mode — a click inside the
-                    // rectangle is a no-op rather than a stray annotation the
-                    // video would never carry anyway.
+                    // Nothing to draw in record mode, so a drag inside the
+                    // rectangle moves it.
                     if self.record_mode {
+                        self.state     = State::MovingRegion;
+                        self.move_last = self.cursor;
                         return OverlayOutcome::Continue;
                     }
                     // Step is click-to-place — never enters `Drawing`. Drop a
@@ -1645,6 +1778,7 @@ impl Overlay {
                 eprintln!("kashot: marker opacity save failed: {e}");
             }
         }
+        self.dragging_picker = None;
         if self.dragging_playhead {
             self.dragging_playhead = false;
             // Final frame swap so the background matches exactly where
@@ -1672,6 +1806,10 @@ impl Overlay {
             }
             State::MovingAnnotation => {
                 self.finish_annotation_drag();
+            }
+            State::MovingRegion => {
+                self.state = State::Selected;
+                self.window.request_redraw();
             }
             State::Resizing => {
                 self.state       = State::Selected;
@@ -1711,11 +1849,20 @@ impl Overlay {
     fn compute_hover_tip(&self) -> Option<(&'static str, i32, i32)> {
         let sel = self.selection?;
         let lb  = self.panel_bounds(sel);
-        // Tool panel — never drawn in record mode, so never hoverable either.
-        let tp = tool_panel_origin(lb, sel);
-        if let Some((idx, btn)) = tool_panel_hit(tp, self.cursor).filter(|_| !self.record_mode) {
-            let (_, _, x1, y1) = tool_panel_button_rect(tp, idx as i32);
+        let chrome = self.chrome(sel);
+        // An open palette lies on top of whatever is under it.
+        if chrome.palette.is_some_and(|r| rect_contains(r, self.cursor)) { return None; }
+        if let Some((panel, (idx, btn))) = chrome.tools
+            .and_then(|p| tool_panel_hit(p, self.cursor).map(|hit| (p, hit)))
+        {
+            // The open palette already says what this button is for, and the
+            // tip would cover its swatches.
+            if btn == ToolPanelButton::Color && chrome.palette.is_some() { return None; }
+            // Same for the marker and its opacity slider.
+            if btn == ToolPanelButton::Tool(Tool::Marker) && chrome.slider.is_some() { return None; }
+            let (x0, y0, x1, y1) = tool_panel_button_rect(panel, idx as i32);
             let label = match btn {
+                ToolPanelButton::Select                 => "Select / move (S)",
                 ToolPanelButton::Tool(Tool::Pen)        => "Pen (P)",
                 ToolPanelButton::Tool(Tool::Line)       => "Line (L)",
                 ToolPanelButton::Tool(Tool::Arrow)      => "Arrow (A)",
@@ -1730,11 +1877,21 @@ impl Overlay {
                 ToolPanelButton::Undo                   => "Undo (Ctrl+Z)",
                 ToolPanelButton::Redo                   => "Redo (Ctrl+Y)",
             };
-            return Some((label, x1 + 6, y1 - 14));
+            // Beside a standing bar, above a lying one: never over the
+            // neighbouring buttons the user is about to move to.
+            return Some(match panel.1 {
+                Orientation::Vertical   => (label, x1 + 6, y1 - 14),
+                Orientation::Horizontal => {
+                    let above = y0 - PANEL_PAD - TOOLTIP_H - 2;
+                    let (_, ay, _, ah) = chrome.actions;
+                    let actions_above = ay < y0 && ay + ah > above;
+                    let below = above < lb.1 || actions_above;
+                    (label, x0, if below { y1 + PANEL_PAD + 2 } else { above })
+                }
+            });
         }
         // Action panel.
-        let ap = action_panel_origin(lb, sel, self.action_buttons());
-        if let Some(btn) = action_panel_hit(ap, self.cursor, self.action_buttons()) {
+        if let Some(btn) = action_panel_hit(chrome.actions, self.cursor, self.action_buttons()) {
             let label = match btn {
                 ActionButton::Pin    => "Pin to screen",
                 ActionButton::Copy   => "Copy (Ctrl+C)",
@@ -1747,12 +1904,8 @@ impl Overlay {
         // Marker-only opacity slider — only present when the Marker tool
         // is active. Tooltip cues the user that the widget is a slider
         // (some users may not recognise the chrome on first sight).
-        if self.tool == Tool::Marker {
-            if let Some(panel) = marker_slider_rect(lb, sel) {
-                if marker_slider_hit(panel, self.cursor) {
-                    return Some(("Marker opacity", self.cursor.0 + 14, self.cursor.1 + 14));
-                }
-            }
+        if chrome.slider.is_some_and(|r| rect_contains(r, self.cursor)) {
+            return Some(("Marker opacity", self.cursor.0 + 14, self.cursor.1 + 14));
         }
         // Video timeline — same gates as the click handler so the tip can
         // only ever appear where a click would actually land.
@@ -1770,9 +1923,10 @@ impl Overlay {
 
     fn update_resize_cursor(&self) {
         // Select mode has no edge-resize: the cursor reports whether there
-        // is ink under it to grab instead.
+        // is ink, or the region itself, to grab instead.
         if self.select_mode {
-            let icon = if self.hit_annotation_at_cursor().is_some() {
+            let icon = if self.hit_annotation_at_cursor().is_some()
+                || (self.cursor_in_selection() && !self.video_mode) {
                 CursorIcon::Move
             } else {
                 CursorIcon::Default
@@ -1975,12 +2129,14 @@ impl Overlay {
         // Bound before the framebuffer is borrowed: the list is `'static`, but
         // reading it off `self` mid-draw would alias the surface borrow.
         let actions = self.action_buttons();
+        let active  = if self.select_mode { ToolPanelButton::Select } else { ToolPanelButton::Tool(self.tool) };
         let phys = self.window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(phys.width), NonZeroU32::new(phys.height)) else { return; };
         // Chrome bounds have to be resolved before the framebuffer is
         // borrowed — they read `self`, the buffer borrows `self.surface`.
         let cursor_bounds = self.chrome_bounds(self.cursor);
         let sel_bounds    = self.selection.map(|sel| self.panel_bounds(sel));
+        let chrome        = self.selection.map(|sel| self.chrome(sel));
         // Offset of framebuffer (0, 0) inside the capture: zero whenever the
         // overlay covers the virtual desktop as asked.
         let shot_off      = self.bitmap_offset();
@@ -2042,11 +2198,10 @@ impl Overlay {
         }
         buf.copy_from_slice(&self.dim_cache);
 
-        // Pass 2: annotations, clipped to the selection. We render into the
-        // shared u32 buffer through `U32Surface`. Bounds-clipping happens at
-        // the per-pixel level inside the painter so we don't have to manage
-        // a scissor here, but we still skip when there's no selection.
-        let mut surf = U32Surface { buf: &mut buf, stride: win_w as i32, height: win_h as i32 };
+        // Pass 2: annotations, clipped to the selection, so what shows is what
+        // `compose_final` will save.
+        let mut whole = U32Surface { buf: &mut buf, stride: win_w as i32, height: win_h as i32 };
+        let mut surf  = painter::ClipSurface { inner: &mut whole, clip: sel_rect.unwrap_or((0, 0, 0, 0)) };
         for a in &self.annotations {
             // Timeline preview: only ink whose window contains the scrub
             // position is visible. Screenshot mode carries no windows.
@@ -2167,24 +2322,16 @@ impl Overlay {
 
         if matches!(self.state,
                     State::Selected | State::Drawing | State::Resizing
-                    | State::TextInput | State::MovingAnnotation) {
-            if let Some(sel) = self.selection {
-                let lb = sel_bounds.unwrap_or((0, 0, win_w as i32, win_h as i32));
+                    | State::TextInput | State::MovingAnnotation | State::MovingRegion) {
+            if let Some(chrome) = chrome {
                 // Record mode is selection-only: no tool column, no glow, no
                 // palette, no per-tool widgets. Just the rectangle and the
                 // two-button action row.
-                if !self.record_mode {
-                    draw_tool_panel(&mut buf, win_w, win_h, lb, sel,
-                                    self.tool, self.stroke.color, self.stroke.thickness);
-                    // Sequential orange-neon halo cycles through every button
-                    // (top→bottom, 1 per slot). Mirrors the website's tool-palette
-                    // demo so the in-app palette feels alive even when the user
-                    // is just hovering. Painted after the panel so the halo sits
-                    // on top of the button background but under the icon glyph.
-                    let elapsed = self.opened_at.elapsed().as_secs_f32();
-                    draw_tool_panel_glow(&mut buf, win_w, win_h, lb, sel, elapsed);
+                if let Some(panel) = chrome.tools {
+                    draw_tool_panel(&mut buf, win_w, win_h, panel,
+                                    active, self.cursor, self.stroke.color, self.stroke.thickness);
                 }
-                draw_action_panel(&mut buf, win_w, win_h, lb, sel, actions);
+                draw_action_panel(&mut buf, win_w, win_h, chrome.actions, actions, self.cursor);
                 // Attention pulse on the action panel for the first 3 s after
                 // it appears — the panel auto-positions based on selection +
                 // screen, so first-time users can lose track of where Save /
@@ -2193,28 +2340,26 @@ impl Overlay {
                     if let Some(start) = self.panel_pulse_started {
                         let elapsed = start.elapsed().as_secs_f32();
                         if elapsed < 3.0 {
-                            draw_action_panel_pulse(&mut buf, win_w, win_h, lb, sel, elapsed, actions);
+                            draw_action_panel_pulse(&mut buf, win_w, win_h, chrome.actions, elapsed);
                         } else {
                             self.panel_pulse_started = None;
                         }
                     }
                 }
-                if self.palette_open && !self.record_mode {
-                    let tp_origin = tool_panel_origin(lb, sel);
-                    draw_palette_popup(&mut buf, win_w, win_h, lb, tp_origin,
-                                       self.stroke.color, self.palette_index);
-                }
                 // Marker opacity slider — appears only while the Marker
                 // tool is the active selection. The slider track shows the
                 // marker color at the chosen opacity so the user previews
                 // exactly what their next stroke will look like.
-                if self.tool == Tool::Marker && !self.record_mode {
-                    if let Some(panel) = marker_slider_rect(lb, sel) {
-                        draw_marker_opacity_slider(
-                            &mut buf, win_w, win_h, panel,
-                            self.stroke.color, self.settings.marker_opacity,
-                        );
-                    }
+                if let Some(panel) = chrome.slider {
+                    draw_marker_opacity_slider(
+                        &mut buf, win_w, win_h, panel,
+                        self.stroke.color, self.settings.marker_opacity,
+                    );
+                }
+                if let Some(popup) = chrome.palette {
+                    draw_palette_popup(&mut buf, win_w, win_h, (popup.0, popup.1),
+                                       self.stroke.color, self.palette_index);
+                    draw_picker(&mut buf, win_w, win_h, (popup.0, popup.1), self.picker_hsv);
                 }
             }
         }
@@ -2280,7 +2425,7 @@ impl Overlay {
             let lines: &[&str] = if self.selected_idx.is_some() {
                 &["Select mode", "drag to move  -  Del removes"]
             } else {
-                &["Select mode", "click ink to move it  -  Del removes  -  S or a tool key exits"]
+                &["Select mode", "drag ink or the region to move it  -  arrow keys nudge  -  Del removes ink"]
             };
             draw_notice_bar(&mut buf, win_w, win_h, cursor_bounds, lines, 0x00_00_FF_95, 0x00_C8_FF_E4);
         }
@@ -2289,8 +2434,8 @@ impl Overlay {
             eprintln!("overlay: buf.present: {e}");
         }
 
-        // The tool-panel glow and the action-panel pulse have no event
-        // behind them, so this frame has to ask for the next one. Only the
+        // The action-panel pulse has no event
+        // behind it, so this frame has to ask for the next one. Only the
         // resting `Selected` state self-drives: while the user is drawing,
         // resizing or typing, their input already produces frames, and
         // pacing those would just add latency. Sleeping out the remainder
@@ -2298,7 +2443,7 @@ impl Overlay {
         // winit hands back a redraw requested here the instant we return,
         // so without the wait the overlay renders as fast as the CPU
         // allows for an animation that only steps 30 times a second.
-        if is_selected_now && self.selection.is_some() {
+        if is_selected_now && self.panel_pulse_started.is_some() {
             let since = self.last_anim_frame.map_or(ANIM_FRAME, |t| t.elapsed());
             if since < ANIM_FRAME {
                 std::thread::sleep(ANIM_FRAME - since);
@@ -2312,17 +2457,16 @@ impl Overlay {
 
 // ── tool/action panel layout (mirrors C# OverlayForm.PositionToolbars) ─────
 
-/// Outer width × height of the vertical tool panel (13 buttons + 1 divider).
+/// `(length, thickness)` of the tool bar (14 buttons + 1 divider), whichever
+/// way it runs.
 fn tool_panel_dims() -> (i32, i32) {
     let n   = TOOL_PANEL_BUTTONS.len() as i32;
-    let h_buttons = n * PANEL_BTN + (n - 1) * PANEL_GAP;
-    // A 1-px divider sits between the 9 tool buttons and the 4 utility
+    let buttons = n * PANEL_BTN + (n - 1) * PANEL_GAP;
+    // A 1-px divider sits between the tool buttons and the 4 utility
     // buttons (color / thickness / undo / redo). Two extra group-gaps add
-    // breathing room above and below the divider line.
+    // breathing room on either side of the divider line.
     let extra = PANEL_GROUP_GAP * 2 + 1;
-    let w = PANEL_BTN + PANEL_PAD * 2;
-    let h = h_buttons + extra + PANEL_PAD * 2;
-    (w, h)
+    (buttons + extra + PANEL_PAD * 2, PANEL_BTN + PANEL_PAD * 2)
 }
 
 fn action_panel_dims(buttons: &[ActionButton]) -> (i32, i32) {
@@ -2330,62 +2474,6 @@ fn action_panel_dims(buttons: &[ActionButton]) -> (i32, i32) {
     let w = n * PANEL_BTN + (n - 1) * PANEL_GAP + PANEL_PAD * 2;
     let h = PANEL_BTN + PANEL_PAD * 2;
     (w, h)
-}
-
-/// Frame-space origin of the tool panel. Right of selection by default;
-/// flips to the left if the right edge would clip; rounds inward to keep
-/// the panel fully inside `bounds`.
-///
-/// `bounds` is the monitor the selection sits on (see `Overlay::panel_bounds`),
-/// not the whole framebuffer — on a multi-monitor overlay clamping against
-/// the framebuffer would let the panel drift onto the monitor next door
-/// instead of flipping to the other side of the selection.
-fn tool_panel_origin(bounds: (i32, i32, i32, i32), sel: (i32, i32, i32, i32)) -> (i32, i32) {
-    let (bx, by, bw, bh) = bounds;
-    let (sx, sy, sw, _sh) = sel;
-    let (pw, ph) = tool_panel_dims();
-    let mut tx = sx + sw + 5;
-    let mut ty = sy;
-    if tx + pw > bx + bw { tx = sx - pw - 5; }
-    if ty + ph > by + bh { ty = by + bh - ph; }
-    (tx.max(bx), ty.max(by))
-}
-
-/// Origin + size of the Marker-only opacity slider panel. Sits directly
-/// below the tool panel sharing its X column. If the tool panel is on the
-/// RIGHT of the selection the slider hangs off its left edge so the wider
-/// slider doesn't push past the screen edge; on the LEFT it hangs off the
-/// right edge for the same reason. Returns `None` only if the slider would
-/// have to overflow horizontally on a screen narrower than ~180 px — in
-/// which case the caller silently skips drawing.
-fn marker_slider_rect(
-    bounds: (i32, i32, i32, i32),
-    sel:    (i32, i32, i32, i32),
-) -> Option<(i32, i32, i32, i32)> {
-    let (bx, by, bw, bh) = bounds;
-    let (tp_x, tp_y) = tool_panel_origin(bounds, sel);
-    let (tp_w, tp_h) = tool_panel_dims();
-    let (sw, _sh) = (sel.2, sel.3);
-    // The tool panel sits to the RIGHT of the selection when it fits, LEFT
-    // otherwise. The slider extends in the direction with more room.
-    let panel_on_right = tp_x >= sel.0 + sw;
-    let sx = if panel_on_right {
-        // Right-of-selection panel — extend slider leftward so its right
-        // edge lines up with the panel's right edge.
-        tp_x + tp_w - MARKER_SLIDER_W
-    } else {
-        // Left-of-selection panel — extend slider rightward so its left
-        // edge lines up with the panel's left edge.
-        tp_x
-    };
-    let sy = tp_y + tp_h + MARKER_SLIDER_GAP;
-    // Clamp into screen bounds; if there's no room below the panel, hop
-    // above instead.
-    let sx = sx.max(bx).min((bx + bw - MARKER_SLIDER_W).max(bx));
-    let sy = if sy + MARKER_SLIDER_H > by + bh {
-        (tp_y - MARKER_SLIDER_GAP - MARKER_SLIDER_H).max(by)
-    } else { sy };
-    Some((sx, sy, MARKER_SLIDER_W, MARKER_SLIDER_H))
 }
 
 /// Inside the slider panel, where the draggable track lives. Same source
@@ -2397,11 +2485,6 @@ fn marker_slider_track(panel: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
     let tw = pw - MARKER_SLIDER_PAD * 2 - MARKER_SLIDER_LABEL_W - 6;
     let ty = py + (ph - MARKER_SLIDER_TRACK_H) / 2;
     (tx, ty, tw, MARKER_SLIDER_TRACK_H)
-}
-
-fn marker_slider_hit(panel: (i32, i32, i32, i32), (cx, cy): (i32, i32)) -> bool {
-    let (px, py, pw, ph) = panel;
-    cx >= px && cx < px + pw && cy >= py && cy < py + ph
 }
 
 // ── video timeline bar layout (video mode only) ────────────────────────────
@@ -2436,7 +2519,7 @@ fn timeline_chip_rect(bar: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
 fn timeline_track(bar: (i32, i32, i32, i32), total_secs: f32) -> (i32, i32, i32, i32) {
     let (bx, by, _bw, bh) = bar;
     let label   = format!("{0} / {0}", format_timecode(total_secs));
-    let label_w = crate::bitmap_font::measure(&label, 2);
+    let label_w = crate::painter::measure_label(&label, 2);
     let tx   = bx + TIMELINE_PAD + label_w + 10;
     let chip = timeline_chip_rect(bar);
     let tw   = (chip.0 - 8 - tx).max(40);
@@ -2566,44 +2649,29 @@ pub(crate) fn compose_overlay_groups(commit: &VideoCommit, video: &std::path::Pa
     out_groups
 }
 
-fn action_panel_origin(
-    bounds: (i32, i32, i32, i32),
-    sel: (i32, i32, i32, i32),
-    buttons: &[ActionButton],
-) -> (i32, i32) {
-    let (bx, by, _bw, bh) = bounds;
-    let (sx, sy, sw, sh) = sel;
-    let (pw, ph) = action_panel_dims(buttons);
-    let mut ax = sx + sw - pw;
-    let mut ay = sy + sh + 5;
-    if ay + ph > by + bh { ay = sy - ph - 5; }
-    if ax < bx { ax = sx; }
-    (ax.max(bx), ay.max(by))
-}
-
 /// Rectangle for the i-th tool-panel button. Index above the divider
 /// position skips one slot to leave room for the line.
-fn tool_panel_button_rect(panel_origin: (i32, i32), idx: i32) -> (i32, i32, i32, i32) {
-    let (ox, oy) = panel_origin;
-    let x = ox + PANEL_PAD;
-    // Indices 0..9 are the 9 tools. Index 9..13 are utility buttons that
-    // sit *below* the divider (extra group gap + 1px line + group gap).
-    let above_divider = idx < 9;
-    let extra = if above_divider { 0 } else { PANEL_GROUP_GAP * 2 + 1 };
-    let y = oy + PANEL_PAD + idx * (PANEL_BTN + PANEL_GAP) + extra;
+fn tool_panel_button_rect((rect, orient): ToolPanel, idx: i32) -> (i32, i32, i32, i32) {
+    // Everything from the Color button on sits on the
+    // far side of the divider (extra group gap + 1px line + group gap).
+    let extra = if idx < COLOR_BUTTON_IDX { 0 } else { PANEL_GROUP_GAP * 2 + 1 };
+    let along = PANEL_PAD + idx * (PANEL_BTN + PANEL_GAP) + extra;
+    let (x, y) = match orient {
+        Orientation::Vertical   => (rect.0 + PANEL_PAD, rect.1 + along),
+        Orientation::Horizontal => (rect.0 + along, rect.1 + PANEL_PAD),
+    };
     (x, y, x + PANEL_BTN, y + PANEL_BTN)
 }
 
-fn action_panel_button_rect(panel_origin: (i32, i32), idx: i32) -> (i32, i32, i32, i32) {
-    let (ox, oy) = panel_origin;
-    let x = ox + PANEL_PAD + idx * (PANEL_BTN + PANEL_GAP);
-    let y = oy + PANEL_PAD;
+fn action_panel_button_rect(panel: (i32, i32, i32, i32), idx: i32) -> (i32, i32, i32, i32) {
+    let x = panel.0 + PANEL_PAD + idx * (PANEL_BTN + PANEL_GAP);
+    let y = panel.1 + PANEL_PAD;
     (x, y, x + PANEL_BTN, y + PANEL_BTN)
 }
 
-fn tool_panel_hit(panel_origin: (i32, i32), (cx, cy): (i32, i32)) -> Option<(usize, ToolPanelButton)> {
+fn tool_panel_hit(panel: ToolPanel, (cx, cy): (i32, i32)) -> Option<(usize, ToolPanelButton)> {
     for (i, b) in TOOL_PANEL_BUTTONS.iter().enumerate() {
-        let (x0, y0, x1, y1) = tool_panel_button_rect(panel_origin, i as i32);
+        let (x0, y0, x1, y1) = tool_panel_button_rect(panel, i as i32);
         if cx >= x0 && cx < x1 && cy >= y0 && cy < y1 {
             return Some((i, *b));
         }
@@ -2612,12 +2680,12 @@ fn tool_panel_hit(panel_origin: (i32, i32), (cx, cy): (i32, i32)) -> Option<(usi
 }
 
 fn action_panel_hit(
-    panel_origin: (i32, i32),
+    panel: (i32, i32, i32, i32),
     (cx, cy): (i32, i32),
     buttons: &[ActionButton],
 ) -> Option<ActionButton> {
     for (i, b) in buttons.iter().enumerate() {
-        let (x0, y0, x1, y1) = action_panel_button_rect(panel_origin, i as i32);
+        let (x0, y0, x1, y1) = action_panel_button_rect(panel, i as i32);
         if cx >= x0 && cx < x1 && cy >= y0 && cy < y1 {
             return Some(*b);
         }
@@ -2642,8 +2710,58 @@ fn palette_popup_dims() -> (i32, i32) {
     let grid_w = PALETTE_COLS * PALETTE_SWATCH + (PALETTE_COLS - 1) * PANEL_GAP;
     let grid_h = PALETTE_ROWS * PALETTE_SWATCH + (PALETTE_ROWS - 1) * PANEL_GAP;
     let w = grid_w + PALETTE_PAD * 2;
-    let h = PALETTE_HEADER + PALETTE_HEADER_GAP + grid_h + PALETTE_PAD * 2;
+    let h = PALETTE_HEADER + PALETTE_HEADER_GAP + grid_h + PICKER_GAP + PICKER_SHADE_H
+        + PICKER_GAP + PICKER_HUE_H + PALETTE_PAD * 2;
     (w, h)
+}
+
+/// Custom color picker under the swatches: a saturation × brightness field
+/// and a hue strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerPart { Shade, Hue }
+
+const PICKER_GAP:     i32 = 8;
+const PICKER_SHADE_H: i32 = 84;
+const PICKER_HUE_H:   i32 = 16;
+
+fn picker_rect(origin: (i32, i32), part: PickerPart) -> (i32, i32, i32, i32) {
+    let (pw, ph) = palette_popup_dims();
+    let hue_y    = origin.1 + ph - PALETTE_PAD - PICKER_HUE_H;
+    let (y, h)   = match part {
+        PickerPart::Hue   => (hue_y, PICKER_HUE_H),
+        PickerPart::Shade => (hue_y - PICKER_GAP - PICKER_SHADE_H, PICKER_SHADE_H),
+    };
+    (origin.0 + PALETTE_PAD, y, pw - PALETTE_PAD * 2, h)
+}
+
+fn picker_hit(origin: (i32, i32), cursor: (i32, i32)) -> Option<PickerPart> {
+    [PickerPart::Shade, PickerPart::Hue].into_iter()
+        .find(|p| rect_contains(picker_rect(origin, *p), cursor))
+}
+
+fn draw_picker(buf: &mut [u32], win_w: usize, win_h: usize, origin: (i32, i32), (hue, sat, val): (f32, f32, f32)) {
+    use kashot_core::color::Rgba;
+    let rgb = |c: Rgba| u32::from_be_bytes([0, c.r, c.g, c.b]);
+    let at  = |i: i32, len: i32| i as f32 / (len - 1) as f32;
+    let (sx, sy, sw, sh) = picker_rect(origin, PickerPart::Shade);
+    for y in 0..sh { for x in 0..sw {
+        let c = Rgba::from_hsv(hue, at(x, sw), 1.0 - at(y, sh));
+        draw_filled_rect(buf, win_w, win_h, sx + x, sy + y, sx + x + 1, sy + y + 1, rgb(c));
+    } }
+    let (hx, hy, hw, hh) = picker_rect(origin, PickerPart::Hue);
+    for x in 0..hw {
+        draw_filled_rect(buf, win_w, win_h, hx + x, hy, hx + x + 1, hy + hh, rgb(Rgba::from_hsv(at(x, hw) * 360.0, 1.0, 1.0)));
+    }
+    // Handles: white inside black, so they show on any color.
+    let handle = |buf: &mut [u32], x0: i32, y0: i32, x1: i32, y1: i32| {
+        draw_rect_border(buf, win_w, win_h, x0 - 1, y0 - 1, x1 + 1, y1 + 1, 0);
+        draw_rect_border(buf, win_w, win_h, x0, y0, x1, y1, 0x00_FF_FF_FF);
+    };
+    let kx = sx + (sat * (sw - 1) as f32) as i32;
+    let ky = sy + ((1.0 - val) * (sh - 1) as f32) as i32;
+    handle(buf, kx - 4, ky - 4, kx + 5, ky + 5);
+    let kx = hx + (hue / 360.0 * (hw - 1) as f32) as i32;
+    handle(buf, kx - 2, hy - 1, kx + 3, hy + hh + 1);
 }
 
 fn palette_header_button_rect(origin: (i32, i32), prev: bool) -> (i32, i32, i32, i32) {
@@ -2657,21 +2775,6 @@ fn palette_header_button_rect(origin: (i32, i32), prev: bool) -> (i32, i32, i32,
         let x1 = origin.0 + pw - PALETTE_PAD;
         (x1 - PALETTE_HEADER, y0, x1, y1)
     }
-}
-
-/// Where the color popup opens — to the LEFT of the tool panel, top-aligned
-/// with the Color button, falling back to the right side if the left clips.
-fn palette_popup_origin(bounds: (i32, i32, i32, i32), panel_origin: (i32, i32)) -> (i32, i32) {
-    let (bx, by, bw, _bh) = bounds;
-    let (pw, _ph) = palette_popup_dims();
-    let mut x = panel_origin.0 - pw - 5;
-    let y     = panel_origin.1;
-    if x < bx {
-        let (tw, _) = tool_panel_dims();
-        x = panel_origin.0 + tw + 5;
-        if x + pw > bx + bw { x = bx + bw - pw - 5; }
-    }
-    (x.max(bx), y.max(by))
 }
 
 fn palette_popup_swatch_rect(origin: (i32, i32), idx: i32) -> (i32, i32, i32, i32) {
@@ -2702,96 +2805,43 @@ fn draw_tool_panel(
     buf:        &mut [u32],
     win_w:      usize,
     win_h:      usize,
-    bounds:     (i32, i32, i32, i32),
-    sel:        (i32, i32, i32, i32),
-    active:     Tool,
+    panel:      ToolPanel,
+    active:     ToolPanelButton,
+    cursor:     (i32, i32),
     swatch:     kashot_core::color::Rgba,
     thickness:  f32,
 ) {
     const BG:         u32 = 0x00_22_22_24;
-    const BTN:        u32 = 0x00_2E_2E_32;
-    const BTN_ACTIVE: u32 = 0x00_64_95_ED;
-    const TEXT:       u32 = 0x00_E8_E8_EC;
+    const BTN_HOVER:  u32 = 0x00_3A_3A_40;
+    const BTN_ACTIVE: u32 = 0x00_4A_7F_E0;
     const DIVIDER:    u32 = 0x00_44_44_48;
 
-    let (ox, oy) = tool_panel_origin(bounds, sel);
-    let (pw, ph) = tool_panel_dims();
+    let ((ox, oy, pw, ph), orient) = panel;
     draw_rounded_rect(buf, win_w, win_h, ox, oy, ox + pw, oy + ph, PANEL_RADIUS, BG);
 
-    // Divider sits between buttons 8 (Pixelate) and 9 (Color).
-    let div_y = oy + PANEL_PAD + 9 * (PANEL_BTN + PANEL_GAP) + PANEL_GROUP_GAP;
-    draw_filled_rect(buf, win_w, win_h, ox + 6, div_y, ox + pw - 6, div_y + 1, DIVIDER);
+    // Divider sits between Pixelate and Color.
+    let div = PANEL_PAD + COLOR_BUTTON_IDX * (PANEL_BTN + PANEL_GAP) + PANEL_GROUP_GAP;
+    let (dx0, dy0, dx1, dy1) = match orient {
+        Orientation::Vertical   => (ox + 6, oy + div, ox + pw - 6, oy + div + 1),
+        Orientation::Horizontal => (ox + div, oy + 6, ox + div + 1, oy + ph - 6),
+    };
+    draw_filled_rect(buf, win_w, win_h, dx0, dy0, dx1, dy1, DIVIDER);
 
     for (i, b) in TOOL_PANEL_BUTTONS.iter().enumerate() {
-        let (x0, y0, x1, y1) = tool_panel_button_rect((ox, oy), i as i32);
-        let highlight = match b {
-            ToolPanelButton::Tool(t) => *t == active,
-            _ => false,
-        };
-        let bg = if highlight { BTN_ACTIVE } else { BTN };
-        draw_rounded_rect(buf, win_w, win_h, x0, y0, x1, y1, 6, bg);
+        let (x0, y0, x1, y1) = tool_panel_button_rect(panel, i as i32);
+        let hovered = rect_contains((x0, y0, x1 - x0, y1 - y0), cursor);
+        if *b == active || hovered {
+            let bg = if *b == active { BTN_ACTIVE } else { BTN_HOVER };
+            draw_rounded_rect(buf, win_w, win_h, x0, y0, x1, y1, 7, bg);
+        }
         match b {
+            ToolPanelButton::Select     => crate::icons::render_icon(buf, win_w, win_h, x0, y0, x1, y1, crate::icons::IconKind::Select, [232,232,236,255], None, thickness),
             ToolPanelButton::Tool(t)    => crate::icons::render_icon(buf, win_w, win_h, x0, y0, x1, y1, crate::icons::IconKind::Tool(*t), [232,232,236,255], None, thickness),
             ToolPanelButton::Color      => crate::icons::render_icon(buf, win_w, win_h, x0, y0, x1, y1, crate::icons::IconKind::Color, [232,232,236,255], Some([swatch.r, swatch.g, swatch.b, 255]), thickness),
             ToolPanelButton::Thickness  => crate::icons::render_icon(buf, win_w, win_h, x0, y0, x1, y1, crate::icons::IconKind::Thickness, [232,232,236,255], None, thickness),
             ToolPanelButton::Undo       => crate::icons::render_icon(buf, win_w, win_h, x0, y0, x1, y1, crate::icons::IconKind::Undo, [232,232,236,255], None, thickness),
             ToolPanelButton::Redo       => crate::icons::render_icon(buf, win_w, win_h, x0, y0, x1, y1, crate::icons::IconKind::Redo, [232,232,236,255], None, thickness),
         }
-    }
-}
-
-/// Sequential orange-neon halo around the tool-panel buttons, cycling
-/// top-to-bottom one button per second. Each button gets a brief glow
-/// window of ~0.85 s out of every (N × 1 s) cycle, where N is the number
-/// of buttons in `TOOL_PANEL_BUTTONS`. Halo is a 4-ring outer glow that
-/// fades with distance so the icon glyph stays readable through it.
-///
-/// Visual mirror of the website's `.tool-glow` CSS animation — same
-/// orange palette, same ~1 s active window, same slow loop.
-fn draw_tool_panel_glow(
-    buf:     &mut [u32],
-    win_w:   usize,
-    win_h:   usize,
-    bounds:  (i32, i32, i32, i32),
-    sel:     (i32, i32, i32, i32),
-    elapsed: f32,
-) {
-    let n = TOOL_PANEL_BUTTONS.len() as f32;       // 13
-    let slot = 1.0_f32;                            // 1 second per button
-    let cycle = n * slot;                          // 13 s total
-    let t = elapsed.rem_euclid(cycle);
-    let active_idx = (t / slot).floor() as i32;
-    // Fraction-through-slot, 0..1.
-    let phase = (t - active_idx as f32 * slot) / slot;
-    // On for the first 85 % of the slot, off for the trailing 15 % so the
-    // glow has a visible "step" between buttons.
-    if phase > 0.85 { return; }
-    // Triangular envelope inside the on-window: rises fast, peaks ~mid,
-    // fades. Keeps the transition smooth at slot boundaries.
-    let env = if phase < 0.15 { phase / 0.15 }
-              else if phase < 0.55 { 1.0 }
-              else { ((0.85 - phase) / 0.30).max(0.0) };
-
-    let panel_origin = tool_panel_origin(bounds, sel);
-    let (x0, y0, x1, y1) = tool_panel_button_rect(panel_origin, active_idx);
-
-    // Orange-neon palette — matches the website's `.tool-glow` filter.
-    // Outer rings are progressively fainter so the halo reads as a soft
-    // glow rather than a hard frame around the button.
-    let orange_r: u32 = 0xFF;
-    let orange_g: u32 = 0x7A;
-    let orange_b: u32 = 0x1A;
-    let base_alpha = (210.0 * env).round().clamp(0.0, 255.0) as u32;
-    for ring in 0..6 {
-        let inset    = 1 + ring;
-        let layer_a  = (base_alpha / (1 + ring as u32 / 2)).min(255);
-        if layer_a == 0 { continue; }
-        let rx0 = x0 - inset;
-        let ry0 = y0 - inset;
-        let rx1 = x1 + inset - 1;
-        let ry1 = y1 + inset - 1;
-        blend_rect_outline(buf, win_w, win_h, rx0, ry0, rx1, ry1,
-                           orange_r, orange_g, orange_b, layer_a);
     }
 }
 
@@ -2810,14 +2860,11 @@ fn draw_action_panel_pulse(
     buf:    &mut [u32],
     win_w:  usize,
     win_h:  usize,
-    bounds: (i32, i32, i32, i32),
-    sel:    (i32, i32, i32, i32),
+    panel:  (i32, i32, i32, i32),
     elapsed: f32,
-    buttons: &[ActionButton],
 ) {
     if elapsed >= 3.0 { return; }
-    let origin = action_panel_origin(bounds, sel, buttons);
-    let (pw, ph) = action_panel_dims(buttons);
+    let (px, py, pw, ph) = panel;
 
     // Cycle: ~150 ms total; 60% ON, 40% OFF. Solid on the bright phase, faint
     // halo on the dim phase so the panel is always findable even mid-blink.
@@ -2832,10 +2879,10 @@ fn draw_action_panel_pulse(
 
     // 3-px solid stroke directly hugging the panel.
     for inset in 1..=3 {
-        let x0 = origin.0 - inset;
-        let y0 = origin.1 - inset;
-        let x1 = origin.0 + pw + inset;
-        let y1 = origin.1 + ph + inset;
+        let x0 = px - inset;
+        let y0 = py - inset;
+        let x1 = px + pw + inset;
+        let y1 = py + ph + inset;
         blend_rect_outline(buf, win_w, win_h, x0, y0, x1, y1,
                            laser_r, laser_g, laser_b, stroke_a);
     }
@@ -2843,10 +2890,10 @@ fn draw_action_panel_pulse(
     for ring in 0..5 {
         let inset    = 4 + ring;
         let layer_a  = (halo_a / (1 + ring as u32)).min(255);
-        let x0       = origin.0 - inset;
-        let y0       = origin.1 - inset;
-        let x1       = origin.0 + pw + inset;
-        let y1       = origin.1 + ph + inset;
+        let x0       = px - inset;
+        let y0       = py - inset;
+        let x1       = px + pw + inset;
+        let y1       = py + ph + inset;
         blend_rect_outline(buf, win_w, win_h, x0, y0, x1, y1,
                            laser_r, laser_g, laser_b, layer_a);
     }
@@ -2883,24 +2930,24 @@ fn draw_action_panel(
     buf:    &mut [u32],
     win_w:  usize,
     win_h:  usize,
-    bounds: (i32, i32, i32, i32),
-    sel:    (i32, i32, i32, i32),
+    panel:  (i32, i32, i32, i32),
     buttons: &[ActionButton],
+    cursor: (i32, i32),
 ) {
     const BG:   u32 = 0x00_22_22_24;
-    const BTN:  u32 = 0x00_2E_2E_32;
-    const TEXT: u32 = 0x00_E8_E8_EC;
+    const BTN_HOVER: u32 = 0x00_3A_3A_40;
     // Record red, the same hue as the REC dot in `recording_indicator`, so the
     // one destructive-ish action in the row is never confused for Save.
     const REC_DOT: [u8; 4] = [0xFF, 0x3A, 0x3A, 0xFF];
 
-    let origin = action_panel_origin(bounds, sel, buttons);
-    let (pw, ph) = action_panel_dims(buttons);
-    draw_rounded_rect(buf, win_w, win_h, origin.0, origin.1, origin.0 + pw, origin.1 + ph, PANEL_RADIUS, BG);
+    let (px, py, pw, ph) = panel;
+    draw_rounded_rect(buf, win_w, win_h, px, py, px + pw, py + ph, PANEL_RADIUS, BG);
 
     for (i, b) in buttons.iter().enumerate() {
-        let (x0, y0, x1, y1) = action_panel_button_rect(origin, i as i32);
-        draw_rounded_rect(buf, win_w, win_h, x0, y0, x1, y1, 6, BTN);
+        let (x0, y0, x1, y1) = action_panel_button_rect(panel, i as i32);
+        if rect_contains((x0, y0, x1 - x0, y1 - y0), cursor) {
+            draw_rounded_rect(buf, win_w, win_h, x0, y0, x1, y1, 7, BTN_HOVER);
+        }
         match b {
             ActionButton::Pin    => crate::icons::render_icon(buf, win_w, win_h, x0, y0, x1, y1, crate::icons::IconKind::Pin,    [232,232,236,255], None, 4.0),
             ActionButton::Copy   => crate::icons::render_icon(buf, win_w, win_h, x0, y0, x1, y1, crate::icons::IconKind::Copy,   [232,232,236,255], None, 4.0),
@@ -2911,7 +2958,7 @@ fn draw_action_panel(
     }
 }
 
-/// Marker-only opacity slider. Drawn beneath the tool panel when Marker is
+/// Marker-only opacity slider. Drawn next to the Marker button when Marker is
 /// the active tool. Track is a void-black groove framed in laser-green; the
 /// "filled" portion of the track is painted with the user's current marker
 /// color at the chosen opacity (alpha-blended over a checker so transparent
@@ -2940,8 +2987,8 @@ fn draw_marker_opacity_slider(
 
     let (px, py, pw, ph) = panel;
     // Panel background.
-    draw_rounded_rect(buf, win_w, win_h, px, py, px + pw, py + ph, PANEL_RADIUS, BG);
-    draw_rect_border(buf, win_w, win_h, px, py, px + pw, py + ph, BORDER);
+    draw_rounded_rect(buf, win_w, win_h, px, py, px + pw, py + ph, PANEL_RADIUS, BORDER);
+    draw_rounded_rect(buf, win_w, win_h, px + 1, py + 1, px + pw - 1, py + ph - 1, PANEL_RADIUS - 1, BG);
 
     let (tx, ty, tw, th) = marker_slider_track(panel);
 
@@ -3015,7 +3062,7 @@ fn draw_marker_opacity_slider(
     let pct = ((alpha as i32) * 100 + 127) / 255;
     let label = format!("{pct}%");
     let lx = tx + tw + 6;
-    let ly = py + (ph - crate::bitmap_font::GLYPH_H) / 2;
+    let ly = py + (ph - crate::painter::LABEL_H) / 2;
     let mut surf = crate::painter::U32Surface { buf, stride: win_w as i32, height: win_h as i32 };
     crate::painter::draw_text(
         &mut surf, lx, ly, 1, &label,
@@ -3053,12 +3100,12 @@ fn draw_timeline_bar(
 
     let bar = timeline_bar_rect(bounds);
     let (bx, by, bw, bh) = bar;
-    draw_rounded_rect(buf, win_w, win_h, bx, by, bx + bw, by + bh, PANEL_RADIUS, BG);
-    draw_rect_border(buf, win_w, win_h, bx, by, bx + bw, by + bh, BORDER);
+    draw_rounded_rect(buf, win_w, win_h, bx, by, bx + bw, by + bh, PANEL_RADIUS, BORDER);
+    draw_rounded_rect(buf, win_w, win_h, bx + 1, by + 1, bx + bw - 1, by + bh - 1, PANEL_RADIUS - 1, BG);
 
     // Clock readout, left slot.
     let label = format!("{} / {}", format_timecode(scrub), format_timecode(total));
-    let ly = by + (bh - crate::bitmap_font::GLYPH_H * 2) / 2;
+    let ly = by + (bh - crate::painter::LABEL_H * 2) / 2;
     {
         let mut surf = crate::painter::U32Surface { buf, stride: win_w as i32, height: win_h as i32 };
         crate::painter::draw_text(&mut surf, bx + TIMELINE_PAD, ly, 2, &label,
@@ -3099,11 +3146,11 @@ fn draw_timeline_bar(
 
     // Duration chip, right slot.
     let (cx, cy, cw, ch) = timeline_chip_rect(bar);
-    draw_rounded_rect(buf, win_w, win_h, cx, cy, cx + cw, cy + ch, 6, BTN);
-    draw_rect_border(buf, win_w, win_h, cx, cy, cx + cw, cy + ch, BORDER);
-    let text_w = crate::bitmap_font::measure(chip_label, 2);
+    draw_rounded_rect(buf, win_w, win_h, cx, cy, cx + cw, cy + ch, 6, BORDER);
+    draw_rounded_rect(buf, win_w, win_h, cx + 1, cy + 1, cx + cw - 1, cy + ch - 1, 5, BTN);
+    let text_w = crate::painter::measure_label(chip_label, 2);
     let text_x = cx + (cw - text_w) / 2;
-    let text_y = cy + (ch - crate::bitmap_font::GLYPH_H * 2) / 2;
+    let text_y = cy + (ch - crate::painter::LABEL_H * 2) / 2;
     let mut surf = crate::painter::U32Surface { buf, stride: win_w as i32, height: win_h as i32 };
     crate::painter::draw_text(&mut surf, text_x, text_y, 2, chip_label, kashot_core::color::Rgba::WHITE);
 }
@@ -3112,15 +3159,13 @@ fn draw_palette_popup(
     buf:           &mut [u32],
     win_w:         usize,
     win_h:         usize,
-    bounds:        (i32, i32, i32, i32),
-    panel_origin:  (i32, i32),
+    origin:        (i32, i32),
     active_color:  kashot_core::color::Rgba,
     palette_index: usize,
 ) {
     const BG:        u32 = 0x00_22_22_24;
     const HEADER_BG: u32 = 0x00_2E_2E_32;
 
-    let origin = palette_popup_origin(bounds, panel_origin);
     let (pw, ph) = palette_popup_dims();
     draw_rounded_rect(buf, win_w, win_h, origin.0, origin.1, origin.0 + pw, origin.1 + ph, PANEL_RADIUS, BG);
 
@@ -3138,9 +3183,9 @@ fn draw_palette_popup(
         draw_rounded_rect(buf, win_w, win_h, lx0, ly0, lx1, ly1, 4, HEADER_BG);
         let name = palette_name(palette_index);
         let scale = 2;
-        let text_w = crate::bitmap_font::measure(name, scale);
+        let text_w = crate::painter::measure_label(name, scale);
         let text_x = (lx0 + lx1) / 2 - text_w / 2;
-        let text_y = (ly0 + ly1) / 2 - (crate::bitmap_font::GLYPH_H * scale) / 2;
+        let text_y = (ly0 + ly1) / 2 - (crate::painter::LABEL_H * scale) / 2;
         let mut surf = crate::painter::U32Surface { buf, stride: win_w as i32, height: win_h as i32 };
         crate::painter::draw_text(&mut surf, text_x, text_y, scale, name, kashot_core::color::Rgba::WHITE);
         // Arrow glyphs.
@@ -3251,6 +3296,9 @@ fn release_x11_focus() {
     let _ = conn.flush();
 }
 
+/// Height of the tooltip chip: scale-2 text plus its vertical padding.
+const TOOLTIP_H: i32 = crate::painter::LABEL_H * 2 + 8;
+
 /// Small dark pill carrying a button label, drawn near where the user's
 /// cursor is hovering. Uses the in-tree 5×7 bitmap font at scale 2 so it
 /// stays consistent with the dimension chip and palette header.
@@ -3264,8 +3312,8 @@ fn draw_tooltip(
     y:      i32,
 ) {
     let scale = 2;
-    let text_w = crate::bitmap_font::measure(label, scale);
-    let text_h = crate::bitmap_font::GLYPH_H * scale;
+    let text_w = crate::painter::measure_label(label, scale);
+    let text_h = crate::painter::LABEL_H * scale;
     let pad_x  = 6;
     let pad_y  = 4;
     let chip_w = text_w + pad_x * 2;
@@ -3312,8 +3360,8 @@ fn draw_idle_hint(
     const MARGIN: i32 = 48;          // gap from the bottom screen edge
 
     let (bx, by, bw, bh) = bounds;
-    let chip_w = crate::bitmap_font::measure(hint, SCALE) + PAD_X * 2;
-    let chip_h = crate::bitmap_font::GLYPH_H * SCALE + PAD_Y * 2;
+    let chip_w = crate::painter::measure_label(hint, SCALE) + PAD_X * 2;
+    let chip_h = crate::painter::LABEL_H * SCALE + PAD_Y * 2;
     // Centered on the monitor the cursor is on, not across the seam of a
     // multi-monitor overlay.
     let x0 = bx + (bw - chip_w) / 2;
@@ -3380,9 +3428,9 @@ fn draw_notice_bar(
     const MARGIN: i32 = 36;          // gap from the top screen edge
 
     if lines.is_empty() { return; }
-    let line_h  = crate::bitmap_font::GLYPH_H * SCALE;
+    let line_h  = crate::painter::LABEL_H * SCALE;
     let text_w  = lines.iter()
-        .map(|l| crate::bitmap_font::measure(l, SCALE))
+        .map(|l| crate::painter::measure_label(l, SCALE))
         .max()
         .unwrap_or(0);
     let chip_w = text_w + PAD_X * 2;
@@ -3406,7 +3454,7 @@ fn draw_notice_bar(
     );
     let mut surf = crate::painter::U32Surface { buf, stride: win_w as i32, height: win_h as i32 };
     for (i, line) in lines.iter().enumerate() {
-        let lw = crate::bitmap_font::measure(line, SCALE);
+        let lw = crate::painter::measure_label(line, SCALE);
         let lx = x0 + (chip_w - lw) / 2;
         let ly = y0 + PAD_Y + i as i32 * (line_h + LINE_GAP);
         // First line is the headline and takes the accent color; the rest
@@ -3536,8 +3584,7 @@ fn translate_annotation(a: &Annotation, dx: f32, dy: f32) -> Annotation {
 }
 
 /// Width × height chip rendered just outside the bottom-right corner of the
-/// selection. Uses the existing 5×7 digit font (via `painter::draw_number`)
-/// and a tiny hand-drawn `×` glyph between the two numbers. Background is a
+/// selection. Background is a
 /// 75 %-opaque dark fill so it stays legible on light or dark screenshots.
 fn draw_dimension_chip(
     buf: &mut [u32], stride: usize, height: usize,
@@ -3547,15 +3594,10 @@ fn draw_dimension_chip(
     const SCALE:  i32 = 2;
     const PAD_X:  i32 = 6;
     const PAD_Y:  i32 = 4;
-    const X_GLYPH_W: i32 = 5 * SCALE;
-    const GAP:    i32 = SCALE * 2;
 
-    let glyph_h    = 7 * SCALE;
-    let digits_w_w = digit_count(w) as i32 * 5 * SCALE + (digit_count(w) as i32 - 1).max(0) * SCALE;
-    let digits_h_w = digit_count(h) as i32 * 5 * SCALE + (digit_count(h) as i32 - 1).max(0) * SCALE;
-    let inner_w    = digits_w_w + GAP + X_GLYPH_W + GAP + digits_h_w;
-    let chip_w     = inner_w + PAD_X * 2;
-    let chip_h     = glyph_h + PAD_Y * 2;
+    let label  = format!("{w} × {h}");
+    let chip_w = crate::painter::measure_label(&label, SCALE) + PAD_X * 2;
+    let chip_h = crate::painter::LABEL_H * SCALE + PAD_Y * 2;
 
     // Place chip just inside the selection's bottom-right corner. Flip
     // outward if it would clip the screen edge.
@@ -3588,32 +3630,8 @@ fn draw_dimension_chip(
         }
     }
 
-    // Render the digits + 'x' separator using the painter via a tiny inline
-    // U32Surface (the painter alpha-blends, which leaves the chip background
-    // visible underneath the strokes — that's intentional).
     let mut surf = crate::painter::U32Surface { buf, stride: stride as i32, height: height as i32 };
-    let text_y = y0 + PAD_Y;
-    let mut cx = x0 + PAD_X;
-    crate::painter::draw_number(&mut surf, cx, text_y, SCALE, w, kashot_core::color::Rgba::WHITE);
-    cx += digits_w_w + GAP;
-    draw_x_glyph(&mut surf, cx, text_y, SCALE);
-    cx += X_GLYPH_W + GAP;
-    crate::painter::draw_number(&mut surf, cx, text_y, SCALE, h, kashot_core::color::Rgba::WHITE);
-}
-
-fn digit_count(mut n: u32) -> u32 {
-    if n == 0 { return 1; }
-    let mut c = 0u32; while n > 0 { c += 1; n /= 10; } c
-}
-
-/// Tiny `×` drawn as two diagonal lines through a 5-wide × 7-tall cell. Same
-/// scale convention as `draw_number`.
-fn draw_x_glyph(surf: &mut crate::painter::U32Surface, x: i32, y: i32, scale: i32) {
-    use kashot_core::color::Rgba;
-    let w = 5 * scale;
-    let h = 7 * scale;
-    crate::painter::line(surf, x, y + scale, x + w - 1, y + h - scale - 1, scale as f32, Rgba::WHITE);
-    crate::painter::line(surf, x + w - 1, y + scale, x, y + h - scale - 1, scale as f32, Rgba::WHITE);
+    crate::painter::draw_text(&mut surf, x0 + PAD_X, y0 + PAD_Y, SCALE, &label, kashot_core::color::Rgba::WHITE);
 }
 
 /// 1-px dashed rectangle border. Used as a subtle text-area indicator
@@ -3685,28 +3703,29 @@ fn draw_filled_rect(
 
 /// Filled rect — radius is reserved for a later AA pass; sharp corners
 /// are good enough for the slice-1 toolbar chrome.
+/// Filled rect with anti-aliased round corners.
 fn draw_rounded_rect(
     buf: &mut [u32], stride: usize, height: usize,
-    x0: i32, y0: i32, x1: i32, y1: i32, _radius: i32, rgb: u32,
+    x0: i32, y0: i32, x1: i32, y1: i32, radius: i32, rgb: u32,
 ) {
-    draw_filled_rect(buf, stride, height, x0, y0, x1, y1, rgb);
-}
-
-/// Draw a thin diagonal stripe across the rect to indicate "disabled".
-fn draw_diagonal_stripe(
-    buf: &mut [u32], stride: usize, height: usize,
-    x0: i32, y0: i32, x1: i32, y1: i32, rgb: u32,
-) {
-    let w = x1 - x0;
-    let h = y1 - y0;
-    let steps = w.max(h);
-    for i in 0..steps {
-        let x = x0 + i * w / steps;
-        let y = y0 + i * h / steps;
-        for dy in -1..=1 {
-            let yy = (y + dy).max(0) as usize;
-            if x >= 0 && (x as usize) < stride && yy < height {
-                buf[yy * stride + x as usize] = rgb;
+    let r = radius.min((x1 - x0) / 2).min((y1 - y0) / 2).max(0);
+    draw_filled_rect(buf, stride, height, x0, y0 + r, x1, y1 - r, rgb);
+    let rf = r as f32;
+    for row in 0..r {
+        for (y, dy) in [(y0 + row, rf - row as f32 - 0.5), (y1 - 1 - row, rf - row as f32 - 0.5)] {
+            draw_filled_rect(buf, stride, height, x0 + r, y, x1 - r, y + 1, rgb);
+            for col in 0..r {
+                let dx = rf - col as f32 - 0.5;
+                let cover = (rf + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+                for x in [x0 + col, x1 - 1 - col] {
+                    if x < 0 || y < 0 || x as usize >= stride || y as usize >= height { continue; }
+                    let px = &mut buf[y as usize * stride + x as usize];
+                    let mix = |shift: u32| {
+                        let (d, s) = ((*px >> shift & 0xFF) as f32, (rgb >> shift & 0xFF) as f32);
+                        ((d + (s - d) * cover).round() as u32) << shift
+                    };
+                    *px = mix(16) | mix(8) | mix(0);
+                }
             }
         }
     }
