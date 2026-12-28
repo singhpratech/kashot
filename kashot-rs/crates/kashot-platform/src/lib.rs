@@ -19,6 +19,8 @@ pub mod hotkey;
 #[cfg(target_os = "linux")]
 pub mod hotkey_portal;
 pub mod instance;
+#[cfg(target_os = "linux")]
+pub mod notify;
 pub mod recorder;
 pub mod session;
 pub mod tray;
