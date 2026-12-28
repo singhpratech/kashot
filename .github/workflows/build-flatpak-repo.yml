@@ -24,6 +24,14 @@ on:
   workflow_run:
     workflows: [ "Build Rust" ]
     types: [ completed ]
+  # Same build and checks on a change to the recipe, without publishing, so a
+  # broken build is seen before a release depends on it.
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'dist/flatpak/**'
+      - '.github/workflows/build-flatpak-repo.yml'
+      - '.github/scripts/flatpak-shared-modules.sh'
   workflow_dispatch:
 
 permissions:
@@ -37,6 +45,7 @@ jobs:
     # / branches, which have no published release tarball to point at.
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'pull_request' ||
       (github.event.workflow_run.conclusion == 'success' &&
        startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
@@ -44,10 +53,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install flatpak + flatpak-builder + ostree
+        # elfutils has eu-strip, which flatpak-builder runs on compiled modules.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            flatpak flatpak-builder ostree appstream
+            flatpak flatpak-builder ostree appstream elfutils
 
       - name: Add Flathub remote (runtime source only)
         # We pull org.freedesktop.Platform//24.08 + Sdk//24.08 from Flathub
@@ -66,6 +76,13 @@ jobs:
           set -euxo pipefail
           # Only the release tarball: the other sources keep their fixed hash.
           URL=$(grep -oE 'https://\S+/kashot-linux-x86_64\.tar\.gz' dist/flatpak/org.kashot.Kashot.yaml)
+          # A pull request that bumps the version comes before its release:
+          # try the recipe with the newest tarball there is.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && ! curl -fsIL -o /dev/null "$URL"; then
+            LATEST=https://github.com/singhpratech/kashot/releases/latest/download/kashot-linux-x86_64.tar.gz
+            sed -i "s|$URL|$LATEST|" dist/flatpak/org.kashot.Kashot.yaml
+            URL=$LATEST
+          fi
           echo "manifest tarball URL: $URL"
           curl -fL --retry 8 --retry-all-errors --retry-delay 10 -o tarball.tgz "$URL"
           SHA=$(sha256sum tarball.tgz | awk '{print $1}')
@@ -143,6 +160,7 @@ jobs:
           rm -rf dest-readonly
 
       - name: Push to singhpratech/kashot-flatpak-repo
+        if: github.event_name != 'pull_request'
         env:
           TOKEN: ${{ secrets.KASHOT_FLATPAK_REPO_TOKEN }}
         run: |
