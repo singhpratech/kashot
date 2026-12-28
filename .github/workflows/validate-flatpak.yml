@@ -44,5 +44,6 @@ jobs:
         # the resolved JSON form, which catches YAML schema errors
         # without needing the runtime + SDK extensions installed.
         run: |
+          sh .github/scripts/flatpak-shared-modules.sh
           flatpak-builder --show-manifest \
             dist/flatpak/org.kashot.Kashot.yaml | head -60

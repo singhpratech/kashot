@@ -14,12 +14,38 @@ finish-args:
   - --socket=pulseaudio
   - --device=dri
   - --filesystem=xdg-pictures
+  - --filesystem=xdg-videos
   - --filesystem=xdg-download
+  # The tray icon is a PNG the desktop shell reads by path, so the path has to
+  # exist outside the sandbox too.
+  - --filesystem=xdg-run/tray-icon:create
   - --talk-name=org.kde.StatusNotifierWatcher
   - --talk-name=org.gnome.Shell
+  # "Saved to ..." messages.
+  - --talk-name=org.freedesktop.Notifications
   - --talk-name=com.canonical.AppMenu.Registrar
 
+build-options:
+  # CMake would otherwise pick lib64, which neither pkg-config nor the loader
+  # searches here.
+  libdir: /app/lib
+
 modules:
+  # Neither library is in the runtime. Without libxdo the app does not start;
+  # without the indicator library there is no tray icon.
+  # shared-modules is fetched by .github/scripts/flatpak-shared-modules.sh.
+  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
+
+  - name: libxdo
+    buildsystem: simple
+    build-commands:
+      - make libxdo.so
+      - make installlib PREFIX=/app LDCONFIG=true
+    sources:
+      - type: archive
+        url: https://github.com/jordansissel/xdotool/archive/refs/tags/v3.20211022.1.tar.gz
+        sha256: 82b15a944a5e82fee15e0f6116bd9f642bc3d0bb6989fc0ca5ad9dfe35de0847
+
   - name: kashot
     buildsystem: simple
     only-arches: [x86_64]
