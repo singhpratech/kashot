@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 
 $packageName = 'kashot'
 $url64       = 'https://github.com/singhpratech/kashot/releases/download/v0.8.2/Kashot.msi'
-$checksum64  = 'REPLACE_WITH_ACTUAL_SHA256_AT_RELEASE_TIME'
+$checksum64  = '44147416f8f01ce57aba57678ae07e5ac510b77501e5e161133ced783ea299a2'
 
 $packageArgs = @{
   packageName    = $packageName
