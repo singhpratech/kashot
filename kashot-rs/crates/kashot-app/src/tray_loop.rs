@@ -1978,19 +1978,16 @@ fn audio_downgrade_note(requested: kashot_platform::recorder::RecordingOptions,
 /// Open `url` in the user's default browser. Best-effort — failures are
 /// logged but the dialog already gave them the URL as plain text, so they
 /// can copy it manually.
-/// Send a desktop notification via `notify-send` on Linux, `osascript` on
-/// macOS, `powershell BurntToast` on Windows. Best-effort — silent failure
-/// if the binary isn't available. `urgent=true` keeps the toast on screen
-/// 5 s instead of 3 s.
+/// Send a desktop notification: over D-Bus on Linux, `osascript` on macOS,
+/// `powershell BurntToast` on Windows. Best-effort. `urgent=true` keeps the
+/// toast on screen 5 s instead of 3 s.
 fn notify(title: &str, body: &str, urgent: bool) {
-    let timeout = if urgent { "5000" } else { "3000" };
+    let timeout = if urgent { 5000 } else { 3000 };
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("notify-send")
-            .args(["-a", "KAShot", "-t", timeout, title, body])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        if let Err(e) = kashot_platform::notify::send(title, body, timeout) {
+            eprintln!("Notification failed: {e} ({title}: {body})");
+        }
         return;
     }
     #[cfg(target_os = "macos")]
