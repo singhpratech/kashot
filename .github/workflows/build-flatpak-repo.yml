@@ -64,14 +64,18 @@ jobs:
         # where a release is published just before its assets finish uploading.
         run: |
           set -euxo pipefail
-          URL=$(grep -E '^[[:space:]]*url:' dist/flatpak/org.kashot.Kashot.yaml | awk '{print $2}')
+          # Only the release tarball: the other sources keep their fixed hash.
+          URL=$(grep -oE 'https://\S+/kashot-linux-x86_64\.tar\.gz' dist/flatpak/org.kashot.Kashot.yaml)
           echo "manifest tarball URL: $URL"
           curl -fL --retry 8 --retry-all-errors --retry-delay 10 -o tarball.tgz "$URL"
           SHA=$(sha256sum tarball.tgz | awk '{print $1}')
           echo "computed sha256: $SHA"
-          sed -i -E "s|^([[:space:]]*sha256:[[:space:]]*).*|\1$SHA|" \
+          sed -i -E "\|kashot-linux-x86_64|{n;s|(sha256: *).*|\1$SHA|}" \
             dist/flatpak/org.kashot.Kashot.yaml
           grep -E '^[[:space:]]*(url|sha256):' dist/flatpak/org.kashot.Kashot.yaml
+
+      - name: Fetch shared build recipes
+        run: sh .github/scripts/flatpak-shared-modules.sh
 
       - name: Build Flatpak
         run: |
@@ -79,6 +83,13 @@ jobs:
             --force-clean --disable-rofiles-fuse \
             --repo=ostree-repo build-dir \
             dist/flatpak/org.kashot.Kashot.yaml
+
+      - name: Check that every library the app links to is present
+        # A missing one means the app installs but never starts.
+        run: |
+          missing=$(flatpak build build-dir ldd /app/bin/kashot | grep 'not found' || true)
+          if [ -n "$missing" ]; then echo "::error::$missing"; exit 1; fi
+          test -e build-dir/files/lib/libayatana-appindicator3.so.1
 
       - name: Generate .flatpakref + .flatpakrepo metadata
         run: |
@@ -97,8 +108,13 @@ jobs:
           Description=Install Kashot (screenshot + recorder + format converter) on every Linux distro that ships Flatpak, without enabling Flathub.
           Icon=https://kashot.org/assets/kashot-256.png
           DefaultBranch=master
-          GPGKey=
           EOF
+          # No GPGKey line: the repo is not signed, and flatpak refuses to add
+          # a remote whose key is empty ("Invalid gpg key").
+
+          # Add it the way a user would, so a bad file is never published.
+          flatpak remote-add --user kashot-check out/kashot.flatpakrepo
+          flatpak remote-delete --user kashot-check
 
           # Single-click install file. Users can do:
           #   flatpak install https://repo.kashot.org/org.kashot.Kashot.flatpakref

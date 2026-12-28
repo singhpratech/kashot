@@ -12,6 +12,9 @@ Cargo.lock.*
 # (root /dist/ holds package-channel metadata: winget, choco, scoop, brew, etc.)
 /kashot-rs/dist/
 
+# Fetched by .github/scripts/flatpak-shared-modules.sh
+/dist/flatpak/shared-modules
+
 # Visual Studio
 .vs/
 *.swp
